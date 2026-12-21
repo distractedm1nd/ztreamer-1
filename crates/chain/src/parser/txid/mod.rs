@@ -23,7 +23,7 @@ use super::{
     MAX_TRANSACTION_BYTES, MAX_VECTOR_ITEMS, OVERWINTER_GROUP_ID, REGTEST_EQUIHASH_SOLUTION_BYTES,
     SAPLING_GROUP_ID, SAPLING_V4_OUTPUT_BYTES, SAPLING_V4_SPEND_BYTES, TransactionParseError,
     V7_GROUP_ID, V7_HEADER_COMMON_BYTES,
-    reader::{Reader, validate_value_balance},
+    reader::{NU9_BRANCH_ID, Reader, validate_value_balance},
 };
 
 /// Header metadata and transaction-list boundary parsed from raw consensus block bytes.
@@ -118,20 +118,80 @@ pub fn validate_and_hash_transaction(
     txid_from_slice(tx_bytes)
 }
 
+/// Returns `true` when `tx_bytes` is an overwintered v5, v6, or v7 transaction carrying the
+/// prototype NU9 consensus branch ID (`0x3d9f_4c21`), which `zakura-chain 17.2.0` rejects.
+fn has_nu9_branch_id(tx_bytes: &[u8]) -> bool {
+    let Some(header_bytes) = tx_bytes.get(..4) else {
+        return false;
+    };
+    let Some(branch_bytes) = tx_bytes.get(8..12) else {
+        return false;
+    };
+    let header = u32::from_le_bytes(header_bytes.try_into().expect("4 bytes"));
+    let version = header & 0x7fff_ffff;
+    let overwintered = header >> 31 != 0;
+    let branch_id = u32::from_le_bytes(branch_bytes.try_into().expect("4 bytes"));
+    overwintered && matches!(version, 5..=7) && branch_id == NU9_BRANCH_ID
+}
+
+fn needs_raw_v7_path(tx_bytes: &[u8]) -> bool {
+    super::v7::has_v7_ironwood_delivery(tx_bytes) || has_nu9_branch_id(tx_bytes)
+}
+
+/// Decodes a BIP 34 coinbase block height from the first input script of a v5/v6 coinbase.
+fn pre_v7_coinbase_height(tx_bytes: &[u8]) -> Result<block::Height, RawBlockError> {
+    let mut reader = Reader::new(tx_bytes);
+    reader.skip(20).map_err(parse_to_raw_error)?; // header + vgid + branch + expiry
+    let inputs = reader.count().map_err(parse_to_raw_error)?;
+    if inputs == 0 {
+        return Err(RawBlockError::CoinbaseHeight);
+    }
+    reader.skip(36).map_err(parse_to_raw_error)?; // null outpoint
+    let script_len = reader.compact_size(MAX_TRANSACTION_BYTES).map_err(parse_to_raw_error)?;
+    let script = reader.take(script_len).map_err(parse_to_raw_error)?;
+    let Some(&first) = script.first() else {
+        return Err(RawBlockError::CoinbaseHeight);
+    };
+    let height = match first {
+        0 => 0u32,
+        1..=4 => {
+            let n = first as usize;
+            let bytes = script.get(1..1 + n).ok_or(RawBlockError::CoinbaseHeight)?;
+            let mut le = [0u8; 4];
+            le[..n].copy_from_slice(bytes);
+            u32::from_le_bytes(le)
+        }
+        0x51..=0x60 => u32::from(first - 0x50),
+        _ => return Err(RawBlockError::CoinbaseHeight),
+    };
+    Ok(block::Height(height))
+}
+
 /// Computes `(txid, auth_digest)` for a single serialized transaction slice.
 ///
-/// For v7 transactions carrying Ironwood delivery variant `(4, 2)`, hashes directly from raw
-/// bytes using ZIP 248. For all other transactions, delegates to `zakura_chain::zcash_deserialize`.
+/// For v7 transactions carrying Ironwood delivery variant `(4, 2)` or the prototype NU9 branch
+/// ID (`0x3d9f_4c21`), hashes directly from raw bytes using ZIP 248. For all other transactions,
+/// delegates to `zakura_chain::zcash_deserialize`.
 pub fn validate_and_hash_wtxid(
     tx_bytes: &[u8],
 ) -> Result<(transaction::Hash, Option<[u8; 32]>), SerializationError> {
     if tx_bytes.len() > MAX_TRANSACTION_BYTES {
         return Err(SerializationError::Parse("transaction exceeds maximum size"));
     }
-    if super::v7::has_v7_ironwood_delivery(tx_bytes) {
+    let header_bytes = tx_bytes
+        .get(..4)
+        .ok_or(SerializationError::Parse("unexpected end of block input"))?;
+    let header = u32::from_le_bytes(header_bytes.try_into().expect("4 bytes"));
+    let version = header & 0x7fff_ffff;
+    let overwintered = header >> 31 != 0;
+    if (version, overwintered) == (7, true) && needs_raw_v7_path(tx_bytes) {
         let (txid, auth_digest) =
             v7::hash_v7_slice(tx_bytes).map_err(parse_to_serialization_error)?;
         return Ok((txid, Some(auth_digest)));
+    }
+    if has_nu9_branch_id(tx_bytes) {
+        let txid = txid_from_slice(tx_bytes)?;
+        return Ok((txid, None));
     }
     let tx = deserialize_exact_transaction(tx_bytes)?;
     let auth_digest = tx.auth_digest().map(|digest| digest.0);
@@ -150,15 +210,26 @@ pub(crate) fn txid_from_slice(tx_bytes: &[u8]) -> Result<transaction::Hash, Seri
 pub(crate) fn decode_coinbase_from_slice(
     tx_bytes: &[u8],
 ) -> Result<(block::Height, transaction::Hash), RawBlockError> {
+    if has_nu9_branch_id(tx_bytes) {
+        let header = u32::from_le_bytes(tx_bytes[..4].try_into().expect("4 bytes"));
+        if (header & 0x7fff_ffff) == 7 {
+            let (txid, _) = v7::hash_v7_slice(tx_bytes).map_err(parse_to_raw_error)?;
+            let height = v7::v7_coinbase_height(tx_bytes).map_err(parse_to_raw_error)?;
+            return Ok((block::Height(height), txid));
+        }
+        let height = pre_v7_coinbase_height(tx_bytes)?;
+        let txid = txid_from_slice(tx_bytes).map_err(RawBlockError::Deserialize)?;
+        return Ok((height, txid));
+    }
     let coinbase = deserialize_exact_transaction(tx_bytes)?;
     let height = coinbase.coinbase_height().ok_or(RawBlockError::CoinbaseHeight)?;
     Ok((height, coinbase.hash()))
 }
 
 /// Validates a serialized v7 transaction slice using Zakura's deserializer (or raw ZIP 248
-/// validation for Ironwood delivery variant `(4, 2)`).
+/// validation for Ironwood delivery variant `(4, 2)` or prototype NU9 transactions).
 pub(crate) fn validate_v7_from_slice(tx_bytes: &[u8]) -> Result<(), SerializationError> {
-    if super::v7::has_v7_ironwood_delivery(tx_bytes) {
+    if needs_raw_v7_path(tx_bytes) {
         let _ = v7::hash_v7_slice(tx_bytes).map_err(parse_to_serialization_error)?;
         return Ok(());
     }
@@ -239,7 +310,7 @@ fn skip_and_hash_transaction(
         skip_v7(reader).map_err(parse_to_serialization_error)?;
         check_tx_size(reader.offset() - start)?;
         let slice = &full_bytes[start..reader.offset()];
-        if super::v7::has_v7_ironwood_delivery(slice) {
+        if needs_raw_v7_path(slice) {
             let (txid, _) = v7::hash_v7_slice(slice).map_err(parse_to_serialization_error)?;
             return Ok(txid);
         }

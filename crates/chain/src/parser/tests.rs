@@ -1511,3 +1511,54 @@ fn v7_ironwood_delivery_txid_matches_official_vector_structure() {
     }
     assert_eq!(checked, 6);
 }
+
+#[test]
+fn nu9_branch_id_accepted_in_v6_and_v7_coinbases() {
+    // Minimal v6 coinbase carrying NU9 branch ID (0x3d9f_4c21) and BIP 34 height 1 (push 1 byte).
+    let mut v6 = Vec::new();
+    v6.extend_from_slice(&(6u32 | (1 << 31)).to_le_bytes());
+    v6.extend_from_slice(&V6_GROUP_ID.to_le_bytes());
+    v6.extend_from_slice(&0x3d9f_4c21u32.to_le_bytes());
+    v6.extend_from_slice(&0u32.to_le_bytes()); // lock_time
+    v6.extend_from_slice(&0u32.to_le_bytes()); // expiry
+    v6.push(1); // 1 transparent input
+    v6.extend_from_slice(&[0u8; 32]); // null prevout hash
+    v6.extend_from_slice(&u32::MAX.to_le_bytes()); // coinbase index
+    v6.push(2); // scriptSig len = 2
+    v6.push(1); // push 1 byte
+    v6.push(1); // height 1
+    v6.extend_from_slice(&u32::MAX.to_le_bytes()); // sequence
+    v6.push(0); // 0 outputs
+    v6.push(0); // 0 sapling spends
+    v6.push(0); // 0 sapling outputs
+    v6.push(0); // 0 orchard actions
+    v6.push(0); // 0 ironwood actions
+
+    let (h, _) = txid::decode_coinbase_from_slice(&v6).unwrap();
+    assert_eq!(h, zakura_chain::block::Height(1));
+    assert!(parse_transaction(&v6, transaction::Hash([0; 32]), 0).is_ok());
+
+    // Minimal v7 coinbase carrying NU9 branch ID (0x3d9f_4c21) and height 7.
+    let mut cb = Vec::new();
+    cb.extend_from_slice(&7u32.to_le_bytes());
+    cb.extend_from_slice(&0u64.to_le_bytes());
+    cb.push(0); // deposits
+    cb.push(0); // miner data
+    cb.push(0); // signals
+    let mut v7 = Vec::new();
+    v7.extend_from_slice(&V7_HEADER_LE);
+    v7.extend_from_slice(&V7_GROUP_ID.to_le_bytes());
+    v7.extend_from_slice(&0x3d9f_4c21u32.to_le_bytes());
+    v7.extend_from_slice(&0u32.to_le_bytes()); // expiry
+    v7.push(0); // 0 deltas
+    v7.push(1); // 1 effect bundle
+    v7.push(1); // BUNDLE_TYPE_COINBASE
+    v7.push(0); // variant 0
+    push_compact_size(&mut v7, cb.len());
+    v7.extend_from_slice(&cb);
+    v7.push(0); // 0 auth bundles
+
+    let (h, _) = txid::decode_coinbase_from_slice(&v7).unwrap();
+    assert_eq!(h, zakura_chain::block::Height(7));
+    assert!(validate_and_hash_wtxid(&v7).is_ok());
+}

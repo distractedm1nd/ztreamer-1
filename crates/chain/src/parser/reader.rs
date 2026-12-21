@@ -18,6 +18,8 @@ const ORCHARD_ALLOWED_FLAGS: u8 =
     orchard::Flags::ENABLE_SPENDS.bits() | orchard::Flags::ENABLE_OUTPUTS.bits();
 const IRONWOOD_ALLOWED_FLAGS: u8 =
     ORCHARD_ALLOWED_FLAGS | orchard::Flags::ENABLE_CROSS_ADDRESS.bits();
+/// Prototype NU9 consensus branch ID (`zakura-chain` NU9 / `common` `BranchId::Nu9`).
+pub(crate) const NU9_BRANCH_ID: u32 = 0x3d9f_4c21;
 
 /// Bounds-checked little-endian slice reader with an optional base offset for nested payloads.
 pub(crate) struct Reader<'a> {
@@ -138,7 +140,11 @@ impl<'a> Reader<'a> {
     ) -> Result<[u8; 4], TransactionParseError> {
         let offset = self.offset();
         let raw: [u8; 4] = self.array()?;
-        let upgrade = NetworkUpgrade::try_from(u32::from_le_bytes(raw)).map_err(|_| {
+        let branch_id = u32::from_le_bytes(raw);
+        if branch_id == NU9_BRANCH_ID {
+            return Ok(raw);
+        }
+        let upgrade = NetworkUpgrade::try_from(branch_id).map_err(|_| {
             TransactionParseError::InvalidStructure {
                 offset,
                 reason: "unrecognized consensus branch ID",

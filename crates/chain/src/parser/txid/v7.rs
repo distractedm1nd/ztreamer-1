@@ -116,6 +116,28 @@ pub(crate) fn hash_v7_slice(
     Ok(result)
 }
 
+/// Reads the block height from a v7 coinbase transaction's `(1, 0)` effecting bundle.
+pub(crate) fn v7_coinbase_height(tx_bytes: &[u8]) -> Result<u32, TransactionParseError> {
+    let mut reader = Reader::new(tx_bytes);
+    let header_raw = reader.u32()?;
+    if (header_raw & 0x7fff_ffff) != 7 || (header_raw >> 31) == 0 {
+        return Err(TransactionParseError::UnsupportedHeader { header: header_raw });
+    }
+    reader.version_group(V7_GROUP_ID)?;
+    reader.skip(8)?; // branch_id + expiry
+    let _ = read_and_hash_deltas(&mut reader)?;
+    let effects = read_bundle_entries(&mut reader)?;
+    let entry = effects
+        .iter()
+        .find(|entry| entry.bundle_type == BUNDLE_TYPE_COINBASE)
+        .ok_or(TransactionParseError::InvalidV7Bundle {
+            offset: 0,
+            reason: "v7 coinbase bundle missing",
+        })?;
+    let mut sub = Reader::with_base(entry.payload, entry.payload_offset);
+    sub.u32()
+}
+
 /// Validates and computes `(txid, auth_digest)` for a v7 transaction starting at `tx_start`
 /// inside `full_bytes`, leaving `reader` positioned immediately after the transaction.
 fn hash_v7(
