@@ -670,7 +670,9 @@ async fn mempool_tx_enforces_shared_work_admission() {
 
 #[tokio::test]
 async fn send_forwards_v7_ironwood_opaque_tx_raw_and_mempool_tx_gates_flag() {
-    let path = "/home/ryqford/dev/zcash/.worktrees/common-hybrid-mlkem/crates/zcash_primitives/src/transaction/v7/tests/opaque_payload_vectors.rs";
+    let Ok(path) = std::env::var("OPAQUE_PAYLOAD_VECTORS_RS") else {
+        return;
+    };
     let Ok(src) = std::fs::read_to_string(path) else {
         return;
     };

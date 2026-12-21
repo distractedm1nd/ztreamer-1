@@ -1471,8 +1471,10 @@ fn v7_ironwood_delivery_parses_payloads_and_enforces_bounds() {
 
 #[test]
 fn v7_ironwood_delivery_txid_matches_official_vector_structure() {
-    // Load the official opaque-payload vectors from common-hybrid-mlkem if present on this machine.
-    let path = "/home/ryqford/dev/zcash/.worktrees/common-hybrid-mlkem/crates/zcash_primitives/src/transaction/v7/tests/opaque_payload_vectors.rs";
+    // Load the official opaque-payload vectors when OPAQUE_PAYLOAD_VECTORS_RS is set.
+    let Ok(path) = std::env::var("OPAQUE_PAYLOAD_VECTORS_RS") else {
+        return;
+    };
     let Ok(src) = std::fs::read_to_string(path) else {
         return;
     };
