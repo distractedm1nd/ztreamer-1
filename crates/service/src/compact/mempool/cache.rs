@@ -17,8 +17,8 @@ use tokio::{
 };
 use tonic::Status;
 use tracing::{Instrument as _, Span, field::Empty};
-use zakura_chain::{serialization::ZcashSerialize as _, transaction};
-use ztreamer_backend::StateBackend;
+use zakura_chain::transaction;
+use ztreamer_backend::{RawMempoolTx, StateBackend};
 use ztreamer_index::index::BlockId;
 use ztreamer_sync::head::ServingSnapshot;
 
@@ -479,7 +479,7 @@ async fn wait_for_generation(
 async fn fetch_and_build(
     backend: &Arc<dyn StateBackend>,
 ) -> Result<(Vec<MempoolEntry>, HashMap<transaction::Hash, usize>), Status> {
-    let transactions = backend.mempool_transactions().await.map_err(Status::from)?;
+    let transactions = backend.mempool_raw_transactions().await.map_err(Status::from)?;
     if transactions.is_empty() {
         return Ok((Vec::new(), HashMap::new()));
     }
@@ -490,20 +490,18 @@ async fn fetch_and_build(
 }
 
 fn build_entries(
-    transactions: Vec<transaction::UnminedTx>,
+    transactions: Vec<RawMempoolTx>,
 ) -> Result<(Vec<MempoolEntry>, HashMap<transaction::Hash, usize>), Status> {
     let mut entries = Vec::with_capacity(transactions.len());
     let mut by_txid = HashMap::with_capacity(transactions.len());
     for transaction in transactions {
-        let id = transaction.id();
-        let txid = id.mined_id();
-        let raw = transaction
-            .transaction()
-            .zcash_serialize_to_vec()
-            .map_err(|error| Status::internal(error.to_string()))?;
         let index = entries.len();
-        entries.push(MempoolEntry { id, txid, raw });
-        by_txid.entry(txid).or_insert(index);
+        by_txid.entry(transaction.txid).or_insert(index);
+        entries.push(MempoolEntry {
+            id: transaction.id,
+            txid: transaction.txid,
+            raw: transaction.raw,
+        });
     }
     Ok((entries, by_txid))
 }

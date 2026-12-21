@@ -1702,3 +1702,127 @@ async fn encoded_range_frames_bounds_per_poll_buffering_on_dense_blocks() {
     assert_eq!(third.code(), tonic::Code::Unavailable);
     assert!(third.message().contains("reorganized"), "{}", third.message());
 }
+
+#[tokio::test]
+async fn ironwood_opaque_payloads_opt_in_durable_volatile_and_unary_omission() {
+    use ztreamer_chain::{
+        test_utils::parsed,
+        types::{CompactShieldedAction, CompactTransaction, IronwoodBlockPayloads, IronwoodTxPayloads},
+    };
+
+    let ctx = EphemeralService::empty().await;
+    let disabled = ctx.service.clone();
+    let enabled = ctx.service.clone().with_ironwood_payload_support(true);
+    assert!(!disabled.lightd_info().ironwood_opaque_payload_support);
+    assert!(enabled.lightd_info().ironwood_opaque_payload_support);
+
+    let action = |seed: u8| CompactShieldedAction {
+        nullifier: [seed; 32],
+        commitment: [seed + 1; 32],
+        ephemeral_key: [seed + 2; 32],
+        ephemeral_key_shifted: None,
+        ciphertext: [seed + 3; 52],
+    };
+    let iw_tx = |seed: u8| CompactTransaction {
+        index: 1,
+        txid: zakura_chain::transaction::Hash([seed; 32]),
+        fee: 0,
+        sapling_spends: Vec::new(),
+        sapling_outputs: Vec::new(),
+        orchard_actions: Vec::new(),
+        ironwood_actions: vec![action(seed), action(seed + 10)],
+    };
+
+    // Populate blocks 0..=2 durably (block 1 carries a non-empty payload) and block 3 volatile
+    // (block 3 carries a 0-byte empty payload with 2 actions).
+    let p_durable = IronwoodTxPayloads {
+        tx_index: 1,
+        action_count: 2,
+        payload_len: 4,
+        raw_bytes: vec![1, 2, 3, 4, 5, 6, 7, 8],
+    };
+    let p_volatile = IronwoodTxPayloads {
+        tx_index: 1,
+        action_count: 2,
+        payload_len: 0,
+        raw_bytes: Vec::new(),
+    };
+
+    let b0 = parsed(ztreamer_chain::test_utils::record(0, Vec::new()));
+    let mut b1 = parsed(ztreamer_chain::test_utils::record(1, vec![iw_tx(1)]));
+    b1.ironwood_payloads = vec![p_durable.clone()];
+    let b2 = parsed(ztreamer_chain::test_utils::record(2, Vec::new()));
+    let r3 = ztreamer_chain::test_utils::record(3, vec![iw_tx(3)]);
+
+    let mut builder = ztreamer_index::ingest::OrderedBuilder::new(ctx.state, 1_000_000).unwrap();
+    for b in [b0, b1, b2] {
+        builder.push(b).unwrap();
+    }
+    let batch = builder.build_batch(Some(2), None, 1_000_000).unwrap().unwrap();
+    let state = ctx.index.write(batch).unwrap();
+    ctx.follower
+        .publish_head_with_payloads(
+            state,
+            vec![r3],
+            vec![IronwoodBlockPayloads { height: 3, entries: vec![p_volatile.clone()] }],
+        )
+        .unwrap();
+
+    // Disabled server returns UNIMPLEMENTED for GetBlockRange requesting IRONWOOD_OPAQUE_PAYLOADS.
+    let mut req = range(0, 3);
+    req.pool_types = vec![
+        proto::PoolType::Ironwood as i32,
+        proto::PoolType::IronwoodOpaquePayloads as i32,
+    ];
+    let err = match disabled.range(req.clone(), false).await {
+        Ok(_) => panic!("expected UNIMPLEMENTED"),
+        Err(err) => err,
+    };
+    assert_eq!(err.code(), tonic::Code::Unimplemented);
+    assert_eq!(
+        disabled
+            .encoded_range_frames(Request::new(req.clone()), false)
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::Unimplemented
+    );
+    // GetBlockRangeNullifiers ignores IRONWOOD_OPAQUE_PAYLOADS even when disabled.
+    assert!(disabled.range(req.clone(), true).await.is_ok());
+
+    // Unary GetBlock does NOT include ironwoodOpaquePayloads even when enabled.
+    let unary = enabled
+        .block(proto::BlockId { height: 1, hash: Vec::new() }, false)
+        .await
+        .unwrap();
+    assert!(unary.vtx[0].ironwood_opaque_payloads.is_empty());
+
+    // Legacy GetBlockRange (without IRONWOOD_OPAQUE_PAYLOADS) stays on the pre-framed fast path.
+    assert!(matches!(
+        enabled.encoded_range_frames(Request::new(range(0, 3)), false).await.unwrap(),
+        EncodedRangeFrames::Frames(_)
+    ));
+
+    // Enabled GetBlockRange with [IRONWOOD, IRONWOOD_OPAQUE_PAYLOADS] falls back cleanly and
+    // serves both durable (height 1) and volatile (height 3, empty 0-byte) payloads.
+    assert!(matches!(
+        enabled.encoded_range_frames(Request::new(req.clone()), false).await.unwrap(),
+        EncodedRangeFrames::Fallback(_)
+    ));
+    let mut stream = enabled.range(req, false).await.unwrap();
+    let mut got = Vec::new();
+    while let Some(item) = stream.next().await {
+        got.push(item.unwrap());
+    }
+    assert_eq!(got.len(), 4);
+    assert!(got[0].vtx.is_empty());
+    assert_eq!(
+        got[1].vtx[0].ironwood_opaque_payloads,
+        vec![vec![1, 2, 3, 4], vec![5, 6, 7, 8]]
+    );
+    assert!(got[2].vtx.is_empty());
+    assert_eq!(
+        got[3].vtx[0].ironwood_opaque_payloads,
+        vec![Vec::<u8>::new(), Vec::<u8>::new()]
+    );
+}

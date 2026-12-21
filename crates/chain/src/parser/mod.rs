@@ -15,12 +15,12 @@ use crate::{
     epk_shift::shifted_ephemeral_key,
     types::{
         BlockAtHeightError, CompactSaplingOutput, CompactShieldedAction, CompactTransaction,
-        ParsedCompactBlock, RawBlockError, RawIndexBlock, v7_compact_fee,
+        IronwoodTxPayloads, ParsedCompactBlock, RawBlockError, RawIndexBlock, v7_compact_fee,
     },
 };
 
 use self::reader::Reader;
-pub use self::txid::RawBlockHeader;
+pub use self::txid::{RawBlockHeader, validate_and_hash_transaction, validate_and_hash_wtxid};
 pub(crate) use self::txid::parse_raw_index_block;
 
 const MAX_TRANSACTION_BYTES: usize = 2_000_000;
@@ -139,6 +139,7 @@ struct BlockTransactions {
     sapling_additions: usize,
     orchard_additions: usize,
     ironwood_additions: usize,
+    ironwood_payloads: Vec<IronwoodTxPayloads>,
 }
 
 impl BlockTransactions {
@@ -149,11 +150,16 @@ impl BlockTransactions {
             sapling_additions: 0,
             orchard_additions: 0,
             ironwood_additions: 0,
+            ironwood_payloads: Vec::new(),
         }
     }
 
     /// Adds the commitments of `transaction`. Keeps `transaction` only if it has shielded data.
-    fn push(&mut self, transaction: CompactTransaction) -> Result<(), CompactParseError> {
+    fn push(
+        &mut self,
+        transaction: CompactTransaction,
+        payloads: Option<IronwoodTxPayloads>,
+    ) -> Result<(), CompactParseError> {
         let overflow = CompactParseError::CommitmentCount { height: self.height };
         self.sapling_additions = self
             .sapling_additions
@@ -167,6 +173,9 @@ impl BlockTransactions {
             .ironwood_additions
             .checked_add(transaction.ironwood_actions.len())
             .ok_or(overflow)?;
+        if let Some(payloads) = payloads {
+            self.ironwood_payloads.push(payloads);
+        }
         if transaction.has_payload() {
             self.transactions.push(transaction);
         }
@@ -191,6 +200,7 @@ impl BlockTransactions {
             sapling_additions: self.sapling_additions.try_into().map_err(overflow)?,
             orchard_additions: self.orchard_additions.try_into().map_err(overflow)?,
             ironwood_additions: self.ironwood_additions.try_into().map_err(overflow)?,
+            ironwood_payloads: self.ironwood_payloads,
         })
     }
 }
@@ -230,7 +240,7 @@ pub fn parse_block(block: &RawIndexBlock) -> Result<ParsedCompactBlock, CompactP
     let mut transactions = BlockTransactions::new(height);
     for (index, txid) in block.txids.iter().enumerate() {
         let start = reader.offset();
-        let compact = parse_transaction_from(&mut reader, *txid, index as u64)
+        let (compact, payloads) = parse_transaction_from(&mut reader, *txid, index as u64)
             .map_err(|source| CompactParseError::Transaction { height, index, source })?;
         if reader.offset() - start > MAX_TRANSACTION_BYTES {
             return Err(CompactParseError::Transaction {
@@ -239,7 +249,7 @@ pub fn parse_block(block: &RawIndexBlock) -> Result<ParsedCompactBlock, CompactP
                 source: TransactionParseError::TooLarge,
             });
         }
-        transactions.push(compact)?;
+        transactions.push(compact, payloads)?;
     }
     reader.finish().map_err(|source| CompactParseError::Framing { height, source })?;
     transactions.into_block(block.hash, previous_hash, time)
@@ -288,7 +298,7 @@ pub fn parse_raw_block_with_header(
     let mut transactions = BlockTransactions::new(expected_height);
     for index in 0..header.transaction_count {
         let start = reader.offset();
-        let mut compact =
+        let (mut compact, payloads) =
             parse_transaction_from(&mut reader, transaction::Hash([0; 32]), index as u64).map_err(
                 |source| CompactParseError::Transaction { height: expected_height, index, source },
             )?;
@@ -329,7 +339,7 @@ pub fn parse_raw_block_with_header(
                 }
             })?;
         }
-        transactions.push(compact)?;
+        transactions.push(compact, payloads)?;
     }
     reader
         .finish()
@@ -406,15 +416,18 @@ pub fn parse_zakura_block(
             }
             _ => 0,
         };
-        transactions.push(CompactTransaction {
-            index: index as u64,
-            txid: transaction.hash(),
-            fee,
-            sapling_spends,
-            sapling_outputs,
-            orchard_actions,
-            ironwood_actions,
-        })?;
+        transactions.push(
+            CompactTransaction {
+                index: index as u64,
+                txid: transaction.hash(),
+                fee,
+                sapling_spends,
+                sapling_outputs,
+                orchard_actions,
+                ironwood_actions,
+            },
+            None,
+        )?;
     }
     transactions.into_block(hash, previous_hash, time)
 }
@@ -446,9 +459,9 @@ pub fn parse_stored_block<'a>(
 ) -> Result<ParsedCompactBlock, CompactParseError> {
     let mut compact = BlockTransactions::new(height);
     for (index, (bytes, txid)) in transactions.into_iter().enumerate() {
-        let transaction = parse_transaction(bytes, txid, index as u64)
+        let (transaction, payloads) = parse_transaction_with_payloads(bytes, txid, index as u64)
             .map_err(|source| CompactParseError::Transaction { height, index, source })?;
-        compact.push(transaction)?;
+        compact.push(transaction, payloads)?;
     }
     compact.into_block(hash, previous_hash, time)
 }
@@ -458,21 +471,31 @@ pub fn parse_transaction(
     txid: transaction::Hash,
     index: u64,
 ) -> Result<CompactTransaction, TransactionParseError> {
+    parse_transaction_with_payloads(bytes, txid, index).map(|(compact, _)| compact)
+}
+
+/// Parses a single transaction into its compact representation plus optional v7 `(4, 2)` Ironwood
+/// opaque payloads.
+pub fn parse_transaction_with_payloads(
+    bytes: &[u8],
+    txid: transaction::Hash,
+    index: u64,
+) -> Result<(CompactTransaction, Option<IronwoodTxPayloads>), TransactionParseError> {
     if bytes.len() > MAX_TRANSACTION_BYTES {
         return Err(TransactionParseError::TooLarge);
     }
 
     let mut reader = Reader::new(bytes);
-    let compact = parse_transaction_from(&mut reader, txid, index)?;
+    let parsed = parse_transaction_from(&mut reader, txid, index)?;
     reader.finish()?;
-    Ok(compact)
+    Ok(parsed)
 }
 
 fn parse_transaction_from(
     reader: &mut Reader<'_>,
     txid: transaction::Hash,
     index: u64,
-) -> Result<CompactTransaction, TransactionParseError> {
+) -> Result<(CompactTransaction, Option<IronwoodTxPayloads>), TransactionParseError> {
     let header = reader.u32()?;
     let version = header & 0x7fff_ffff;
     let overwintered = header >> 31 != 0;
@@ -485,6 +508,7 @@ fn parse_transaction_from(
         orchard_actions: Vec::new(),
         ironwood_actions: Vec::new(),
     };
+    let mut ironwood_payloads = None;
 
     match (version, overwintered) {
         (1, false) => {
@@ -531,12 +555,12 @@ fn parse_transaction_from(
         (7, true) => {
             reader.version_group(V7_GROUP_ID)?;
             reader.skip(V7_HEADER_COMMON_BYTES)?;
-            v7::parse_v7_bundles(reader, &mut compact)?;
+            ironwood_payloads = v7::parse_v7_bundles(reader, &mut compact)?;
         }
         _ => return Err(TransactionParseError::UnsupportedHeader { header }),
     }
 
-    Ok(compact)
+    Ok((compact, ironwood_payloads))
 }
 
 #[cfg(test)]

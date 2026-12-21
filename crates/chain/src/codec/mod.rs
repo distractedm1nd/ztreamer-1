@@ -1,5 +1,9 @@
 //! Versioned codecs for individual compact blocks and random-access 1,000-block ranges.
 
+mod ironwood_payloads;
+
+pub use ironwood_payloads::{decode_ironwood_payloads, encode_ironwood_payloads};
+
 use std::fmt;
 
 use prost::{Message, bytes::Bytes};

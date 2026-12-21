@@ -2,9 +2,10 @@
 
 use zakura_chain::{
     block,
-    transaction::{self, Transaction},
+    transaction::{self, AuthDigest, Transaction, UnminedTxId, WtxId},
 };
-use ztreamer_backend::BackendError;
+use ztreamer_backend::{BackendError, RawMempoolTx};
+use ztreamer_chain::parser::{validate_and_hash_transaction, validate_and_hash_wtxid};
 
 use crate::methods::{RawTransactionMeta, decode_hex};
 
@@ -60,6 +61,9 @@ impl FetchedTransaction {
 
     /// Verifies that the raw transaction bytes decode completely to `self.id` without trailing
     /// bytes and returns those raw bytes without re-serializing the decoded transaction.
+    ///
+    /// Supports v7 `(4, 2)` Ironwood delivery transactions via `ztreamer_chain::parser` without
+    /// requiring `zakura-chain` deserialization.
     pub(crate) async fn verify_raw(self) -> Result<Vec<u8>, BackendError> {
         const MAX_TRANSACTION_BYTES: usize = 2_000_000;
 
@@ -85,27 +89,68 @@ impl FetchedTransaction {
                         raw.len()
                     )));
                 }
-                let mut cursor = std::io::Cursor::new(raw.as_slice());
-                let transaction =
-                    zakura_chain::serialization::ZcashDeserialize::zcash_deserialize(&mut cursor)
-                        .map_err(|error| {
-                        BackendError::Unexpected(format!(
-                            "remote zakura sent invalid transaction bytes: {error}"
-                        ))
-                    })?;
-                if cursor.position() as usize != raw.len() {
-                    return Err(BackendError::Unexpected(format!(
-                        "remote zakura sent {} trailing bytes after transaction {expected}",
-                        raw.len() - cursor.position() as usize
-                    )));
-                }
-                let actual = Transaction::hash(&transaction);
+                let actual = validate_and_hash_transaction(&raw).map_err(|error| {
+                    BackendError::Unexpected(format!(
+                        "remote zakura sent invalid transaction bytes: {error}"
+                    ))
+                })?;
                 if actual != expected {
                     return Err(BackendError::Unexpected(format!(
                         "remote zakura sent transaction {actual} for {expected}"
                     )));
                 }
                 Ok(raw)
+            })
+        })
+        .await
+        .map_err(|error| BackendError::Unavailable(format!("decode task failed: {error}")))?
+    }
+
+    /// Validates raw mempool transaction bytes and computes `(txid, unmined_id)` without requiring
+    /// `zakura-chain` to deserialize v7 `(4, 2)` Ironwood delivery transactions.
+    pub(crate) async fn decode_raw_mempool(self) -> Result<RawMempoolTx, BackendError> {
+        const MAX_TRANSACTION_BYTES: usize = 2_000_000;
+
+        if self.hex.len() > MAX_TRANSACTION_BYTES * 2 {
+            return Err(BackendError::Unexpected(format!(
+                "remote zakura sent oversized transaction ({} bytes)",
+                self.hex.len() / 2
+            )));
+        }
+        let hex = self.hex;
+        let expected = self.id;
+        let span = tracing::Span::current();
+        tokio::task::spawn_blocking(move || {
+            span.in_scope(|| {
+                let raw = decode_hex(&hex).map_err(|error| {
+                    BackendError::Unexpected(format!(
+                        "remote zakura sent invalid transaction hex: {error}"
+                    ))
+                })?;
+                if raw.len() > MAX_TRANSACTION_BYTES {
+                    return Err(BackendError::Unexpected(format!(
+                        "remote zakura sent oversized transaction ({} bytes)",
+                        raw.len()
+                    )));
+                }
+                let (actual, auth_digest) = validate_and_hash_wtxid(&raw).map_err(|error| {
+                    BackendError::Unexpected(format!(
+                        "remote zakura sent invalid transaction bytes: {error}"
+                    ))
+                })?;
+                if actual != expected {
+                    return Err(BackendError::Unexpected(format!(
+                        "remote zakura sent transaction {actual} for {expected}"
+                    )));
+                }
+                let id = match auth_digest {
+                    Some(auth) => UnminedTxId::Witnessed(WtxId {
+                        id: actual,
+                        auth_digest: AuthDigest(auth),
+                    }),
+                    None => UnminedTxId::Legacy(actual),
+                };
+                Ok(RawMempoolTx { id, txid: actual, raw })
             })
         })
         .await

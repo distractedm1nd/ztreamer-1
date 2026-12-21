@@ -133,7 +133,7 @@ use heed::{Env, EnvOpenOptions, RwTxn};
 use zakura_chain::block;
 
 use crate::trees::TreeExtension;
-use ztreamer_chain::codec::CompactBlockRecord;
+use ztreamer_chain::{codec::CompactBlockRecord, types::IronwoodBlockPayloads};
 #[cfg(any(test, feature = "test-utils"))]
 use ztreamer_chain::codec::TreeSizes;
 
@@ -465,9 +465,23 @@ impl Index {
         records: Vec<CompactBlockRecord>,
         seal_through: Option<u32>,
     ) -> Result<IndexState, IndexError> {
+        self.replace_mutable_suffix_with_payloads(base_generation, ancestor, records, &[], seal_through)
+    }
+
+    /// Atomically replaces every mutable block after `ancestor`, updating `ironwood_payloads`
+    /// atomically in the same transaction.
+    pub fn replace_mutable_suffix_with_payloads(
+        &self,
+        base_generation: u64,
+        ancestor: BlockId,
+        records: Vec<CompactBlockRecord>,
+        ironwood_payloads: &[IronwoodBlockPayloads],
+        seal_through: Option<u32>,
+    ) -> Result<IndexState, IndexError> {
         IndexWriter::start(&self.env, self.tables, base_generation)?.replace_mutable_suffix(
             ancestor,
             records,
+            ironwood_payloads,
             seal_through,
         )
     }
@@ -480,9 +494,29 @@ impl Index {
         replacement: Vec<CompactBlockRecord>,
         seal_through: Option<u32>,
     ) -> Result<IndexState, IndexError> {
+        self.replace_deep_suffix_with_payloads(
+            base_generation,
+            common_ancestor,
+            replacement,
+            &[],
+            seal_through,
+        )
+    }
+
+    /// Atomically rebuilds every physical range touched by a deep reorg, updating
+    /// `ironwood_payloads` atomically in the same transaction.
+    pub fn replace_deep_suffix_with_payloads(
+        &self,
+        base_generation: u64,
+        common_ancestor: BlockId,
+        replacement: Vec<CompactBlockRecord>,
+        ironwood_payloads: &[IronwoodBlockPayloads],
+        seal_through: Option<u32>,
+    ) -> Result<IndexState, IndexError> {
         IndexWriter::start(&self.env, self.tables, base_generation)?.replace_deep_suffix(
             common_ancestor,
             replacement,
+            ironwood_payloads,
             seal_through,
         )
     }

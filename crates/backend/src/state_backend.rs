@@ -135,6 +135,25 @@ pub trait StateBackend: Send + Sync + 'static {
     /// Every transaction in the node's mempool.
     async fn mempool_transactions(&self) -> Result<Vec<UnminedTx>, BackendError>;
 
+    /// Every transaction in the node's mempool as raw consensus bytes with its txid and unmined id.
+    ///
+    /// Backends that talk to a remote node can override this to keep raw bytes for v7 `(4, 2)`
+    /// Ironwood delivery transactions without invoking `zakura-chain`'s deserializer.
+    async fn mempool_raw_transactions(&self) -> Result<Vec<RawMempoolTx>, BackendError> {
+        self.mempool_transactions()
+            .await?
+            .into_iter()
+            .map(|unmined| {
+                let id = unmined.id();
+                let txid = id.mined_id();
+                let raw = unmined.transaction().zcash_serialize_to_vec().map_err(|error| {
+                    BackendError::Unexpected(format!("transaction does not serialize: {error}"))
+                })?;
+                Ok(RawMempoolTx { id, txid, raw })
+            })
+            .collect()
+    }
+
     /// Verifies and queues a transaction in the node's mempool.
     ///
     /// A node that refuses the transaction gives [`Submission::Rejected`] with the code and the
@@ -144,6 +163,18 @@ pub trait StateBackend: Send + Sync + 'static {
         &self,
         transaction: Transaction,
     ) -> Result<Submission, BackendError>;
+
+    /// Submits raw serialized transaction bytes directly to the node's mempool.
+    ///
+    /// Backends that talk to a remote node can override this to forward v7 `(4, 2)` Ironwood
+    /// delivery transactions without invoking `zakura-chain`'s deserializer.
+    async fn submit_raw_transaction(&self, raw: Vec<u8>) -> Result<Submission, BackendError> {
+        use zakura_chain::serialization::ZcashDeserialize as _;
+        let transaction = Transaction::zcash_deserialize(raw.as_slice()).map_err(|error| {
+            BackendError::Unexpected(format!("transaction does not deserialize: {error}"))
+        })?;
+        self.submit_transaction(transaction).await
+    }
 
     /// The fee per logical action that the node recommends for a transaction to be mined in the
     /// next block. Fails with [`BackendError::Unimplemented`] on a node that has no fee
@@ -161,6 +192,17 @@ pub struct MinedTransaction {
     pub transaction: TransactionHandle,
     /// The height of the block that holds it.
     pub height: block::Height,
+}
+
+/// A serialized transaction in the node's mempool.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RawMempoolTx {
+    /// The unmined transaction identifier (`Legacy` or `Witnessed`).
+    pub id: transaction::UnminedTxId,
+    /// The mined transaction identifier (txid).
+    pub txid: transaction::Hash,
+    /// The raw consensus-serialized transaction bytes.
+    pub raw: Vec<u8>,
 }
 
 /// A serialized transaction in the best chain, its mined height, and optionally its block hash.

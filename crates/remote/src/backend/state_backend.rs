@@ -23,8 +23,8 @@ use zakura_rpc::{
 };
 use zakura_state::HashOrHeight;
 use ztreamer_backend::{
-    AddressUtxo, BackendError, BlockHandle, MinedTransaction, RawMinedTransaction, Rejection,
-    StandardFee, StateBackend, Submission, Subtrees, TransparentAddress, TreeState,
+    AddressUtxo, BackendError, BlockHandle, MinedTransaction, RawMempoolTx, RawMinedTransaction,
+    Rejection, StandardFee, StateBackend, Submission, Subtrees, TransparentAddress, TreeState,
 };
 
 use super::{
@@ -267,6 +267,40 @@ impl StateBackend for RemoteBackend {
             .await
     }
 
+    async fn mempool_raw_transactions(&self) -> Result<Vec<RawMempoolTx>, BackendError> {
+        let ids = match self.node.get_raw_mempool().await.map_err(NodeCallError)? {
+            GetRawMempoolResponse::TxIds(ids) => ids,
+            GetRawMempoolResponse::Verbose(objects) => objects.into_keys().collect(),
+        };
+        let ids: Vec<transaction::Hash> = ids
+            .iter()
+            .map(|id| {
+                id.parse().map_err(|_| {
+                    BackendError::Unexpected(format!("remote zakura sent a bad mempool id {id:?}"))
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        let listed: HashSet<transaction::Hash> = ids.iter().copied().collect();
+        self.lock_mempool_raw().retain(|id, _| listed.contains(id));
+        stream::iter(ids)
+            .map(|id| async move {
+                let fetched = self.mempool_raw_transaction(id).await;
+                (id, fetched)
+            })
+            .buffer_unordered(MEMPOOL_FETCHES)
+            .filter_map(|(id, fetched)| {
+                future::ready(match fetched {
+                    Err(BackendError::Unavailable(error)) => {
+                        tracing::debug!(txid = %id, %error, "skipped a mempool transaction");
+                        None
+                    }
+                    fetched => fetched.transpose(),
+                })
+            })
+            .try_collect()
+            .await
+    }
+
     async fn submit_transaction(
         &self,
         transaction: Transaction,
@@ -274,7 +308,11 @@ impl StateBackend for RemoteBackend {
         let bytes = transaction.zcash_serialize_to_vec().map_err(|error| {
             BackendError::Unexpected(format!("transaction does not serialize: {error}"))
         })?;
-        match self.node.send_raw_transaction(&bytes).await {
+        self.submit_raw_transaction(bytes).await
+    }
+
+    async fn submit_raw_transaction(&self, raw: Vec<u8>) -> Result<Submission, BackendError> {
+        match self.node.send_raw_transaction(&raw).await {
             Ok(sent) => Ok(Submission::Accepted(sent.hash())),
             // Warm-up and a method that the listener does not serve are node errors, not
             // transaction errors.

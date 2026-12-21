@@ -29,6 +29,11 @@ enum PoolType {
     // check `LightdInfo.pqCompactSupport` before trusting a `PQ_TRANSPARENT`
     // scan.
     PQ_TRANSPARENT = 5;
+    // Selects `CompactTx.ironwoodOpaquePayloads` only.
+    // If `LightdInfo.ironwoodOpaquePayloadSupport` is false, `GetBlockRange` and
+    // `GetMempoolTx` MUST return `UNIMPLEMENTED`. Ignored by
+    // `GetBlockRangeNullifiers`. Clients MUST check `ironwoodOpaquePayloadSupport`.
+    IRONWOOD_OPAQUE_PAYLOADS = 6;
 }
 
 // A BlockID message contains identifiers to select a block: a height or a
@@ -140,6 +145,9 @@ message LightdInfo {
     // Clients MUST verify `pqCompactSupport` is true before trusting a
     // `PoolType.PQ_TRANSPARENT` scan as covering a block range.
     bool pqCompactSupport = 20;
+    // True when `GetBlockRange` and `GetMempoolTx` can populate
+    // `CompactTx.ironwoodOpaquePayloads` for v7 Ironwood variant-2 transactions.
+    bool ironwoodOpaquePayloadSupport = 21;
 }
 
 // TransparentAddressBlockFilter restricts the results of the GRPC methods that
@@ -325,8 +333,10 @@ service CompactTxStreamer {
     //
     // The returned `CompactBlock` includes transaction data for all value
     // pools, including transparent inputs (`vin`) and outputs (`vout`), and
-    // post-quantum transparent inputs (`pqVin`) and outputs (`pqVout`). This
-    // differs from `GetBlockRange`, which supports filtering by pool type and
+    // post-quantum transparent inputs (`pqVin`) and outputs (`pqVout`).
+    // Unary `GetBlock` does NOT include `ironwoodOpaquePayloads` by default;
+    // callers use `GetBlockRange` with `[IRONWOOD, IRONWOOD_OPAQUE_PAYLOADS]`.
+    // This differs from `GetBlockRange`, which supports filtering by pool type and
     // defaults to returning only shielded (Sapling, Orchard, and Ironwood)
     // data. Clients that require only data for specific pools should use
     // `GetBlockRange` with the appropriate `poolTypes` set.
@@ -360,11 +370,10 @@ service CompactTxStreamer {
     // (Sapling spend nullifiers, Orchard action nullifiers, and Ironwood action
     // nullifiers). Transparent transaction data, Sapling outputs, full
     // Orchard/Ironwood action data, and commitment tree sizes are not included.
-    // Implementations MUST ignore any `PoolType::TRANSPARENT` or
-    // `PoolType::PQ_TRANSPARENT` member of the `poolTypes` field of the
-    // request. This holds for a server that does not serve PQ transparent
-    // data too: the rule that such a server rejects `PQ_TRANSPARENT` does not
-    // apply to this method.
+    // Implementations MUST ignore any `PoolType::TRANSPARENT`,
+    // `PoolType::PQ_TRANSPARENT`, or `PoolType::IRONWOOD_OPAQUE_PAYLOADS`
+    // member of the `poolTypes` field of the request. This holds even when
+    // `pqCompactSupport` or `ironwoodOpaquePayloadSupport` is false.
     //
     // Note: this method is deprecated; use `GetBlockRange` with the
     // appropriate `poolTypes` instead.

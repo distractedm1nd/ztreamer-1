@@ -46,6 +46,7 @@ fn index_through(index: &Index, tip: u32) -> IndexState {
                 sapling_additions: 0,
                 orchard_additions: 0,
                 ironwood_additions: 0,
+                ironwood_payloads: Vec::new(),
             })
             .unwrap();
     }

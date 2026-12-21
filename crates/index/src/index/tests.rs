@@ -1306,3 +1306,78 @@ fn read_encoded_blocks_borrows_exact_headers_and_payloads_across_boundaries() {
     assert!(matches!(error, IndexError::Codec(CodecError::InvalidRecord)));
     assert_eq!(visited, [998, 999, 1_000]);
 }
+
+#[test]
+fn ironwood_payloads_store_only_v2_blocks_and_unwind_on_reorg() {
+    use ztreamer_chain::{
+        test_utils::parsed,
+        types::{IronwoodTxPayloads},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let index = open_index(dir.path());
+    let mut blocks: Vec<_> = (0..=10).map(|height| parsed(record(height, Vec::new()))).collect();
+    // Block 4 has a non-empty (4, 2) payload; block 7 has a 0-byte (4, 2) payload.
+    let p4 = IronwoodTxPayloads {
+        tx_index: 2,
+        action_count: 2,
+        payload_len: 16,
+        raw_bytes: (0..32u8).collect(),
+    };
+    let p7 = IronwoodTxPayloads {
+        tx_index: 1,
+        action_count: 3,
+        payload_len: 0,
+        raw_bytes: Vec::new(),
+    };
+    blocks[4].ironwood_payloads = vec![p4.clone()];
+    blocks[7].ironwood_payloads = vec![p7.clone()];
+
+    let mut builder = OrderedBuilder::new(index.state().unwrap(), 1_000_000).unwrap();
+    for block in blocks {
+        builder.push(block).unwrap();
+    }
+    let batch = builder.build_batch(Some(10), None, 1_000_000).unwrap().unwrap();
+    let state = index.write(batch).unwrap();
+
+    let snap = index.latest().unwrap();
+    for h in 0..=10 {
+        match h {
+            4 => assert_eq!(snap.ironwood_payloads(h).unwrap(), Some(vec![p4.clone()])),
+            7 => assert_eq!(snap.ironwood_payloads(h).unwrap(), Some(vec![p7.clone()])),
+            _ => assert_eq!(snap.ironwood_payloads(h).unwrap(), None),
+        }
+    }
+    drop(snap);
+    // Only 2 rows stored in ironwood_payloads (0 rows for all other heights).
+    let txn = index.env.read_txn().unwrap();
+    assert_eq!(index.tables.ironwood_payloads.len(&txn).unwrap(), 2);
+    drop(txn);
+
+    // Reorg back to height 5 removes block 7's payload row while preserving block 4's row.
+    let replacement: Vec<_> = (6..=8).map(|h| {
+        let mut r = record(h, Vec::new());
+        r.hash.0[31] ^= 0xaa;
+        r.previous_hash = if h == 6 {
+            record(5, Vec::new()).hash
+        } else {
+            let mut p = record(h - 1, Vec::new()).hash;
+            p.0[31] ^= 0xaa;
+            p
+        };
+        r
+    }).collect();
+    index
+        .replace_mutable_suffix_with_payloads(
+            state.generation(),
+            BlockId::new(5, record(5, Vec::new()).hash),
+            replacement,
+            &[],
+            None,
+        )
+        .unwrap();
+
+    let snap = index.latest().unwrap();
+    assert_eq!(snap.ironwood_payloads(4).unwrap(), Some(vec![p4]));
+    assert_eq!(snap.ironwood_payloads(7).unwrap(), None);
+}

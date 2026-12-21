@@ -5,7 +5,10 @@
 
 use std::{sync::Arc, time::Instant};
 
-use ztreamer_chain::codec::CompactBlockRecord;
+use ztreamer_chain::{
+    codec::CompactBlockRecord,
+    types::{IronwoodBlockPayloads, IronwoodTxPayloads},
+};
 use ztreamer_index::index::{BlockId, IndexState};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -16,6 +19,9 @@ pub struct ServingSnapshot {
     pub durable_tip: Option<BlockId>,
     pub visible_tip: Option<BlockId>,
     pub volatile_head: Arc<[CompactBlockRecord]>,
+    /// Uncompressed `(4, 2)` Ironwood opaque payloads for blocks in `volatile_head`, sorted by
+    /// height. Empty when no volatile block carries `(4, 2)` payloads.
+    pub volatile_ironwood_payloads: Arc<[IronwoodBlockPayloads]>,
     pub ready: bool,
     pub tip_fresh: bool,
     pub last_source_success: Option<Instant>,
@@ -30,6 +36,7 @@ impl From<IndexState> for ServingSnapshot {
             durable_tip: state.durable_tip(),
             visible_tip: state.durable_tip(),
             volatile_head: Arc::default(),
+            volatile_ironwood_payloads: Arc::default(),
             ready: true,
             tip_fresh: false,
             last_source_success: None,
@@ -75,6 +82,7 @@ impl ServingSnapshot {
     pub(crate) fn with_head(
         state: IndexState,
         volatile_head: Vec<CompactBlockRecord>,
+        volatile_ironwood_payloads: Vec<IronwoodBlockPayloads>,
         deep_reorg_epoch: u64,
     ) -> Result<Self, SnapshotError> {
         let mut expected_height = state.durable_tip().map_or(0, |tip| tip.height.saturating_add(1));
@@ -98,6 +106,7 @@ impl ServingSnapshot {
             durable_tip: state.durable_tip(),
             visible_tip,
             volatile_head: volatile_head.into(),
+            volatile_ironwood_payloads: volatile_ironwood_payloads.into(),
             ready: true,
             tip_fresh: true,
             last_source_success: Some(Instant::now()),
@@ -111,5 +120,13 @@ impl ServingSnapshot {
             .binary_search_by_key(&height, |block| block.height)
             .ok()
             .map(|index| &self.volatile_head[index])
+    }
+
+    /// The `(4, 2)` Ironwood opaque payloads of the volatile head block at `height`, if any.
+    pub fn volatile_ironwood_payloads(&self, height: u32) -> Option<&[IronwoodTxPayloads]> {
+        self.volatile_ironwood_payloads
+            .binary_search_by_key(&height, |block| block.height)
+            .ok()
+            .map(|index| self.volatile_ironwood_payloads[index].entries.as_slice())
     }
 }

@@ -5,6 +5,7 @@
 //! decompression and proof allocation), and delegates coinbase height decoding and v7 validation
 //! and hashing to `zakura_chain::transaction::Transaction::zcash_deserialize`.
 
+mod v7;
 mod zip244;
 
 use std::io;
@@ -109,6 +110,34 @@ pub(crate) fn parse_raw_index_block(bytes: Vec<u8>) -> Result<RawIndexBlock, Raw
     Ok(RawIndexBlock { height, hash: header.hash, bytes, txids })
 }
 
+/// Computes the Zcash txid for a single serialized transaction slice, supporting v7 `(4, 2)`
+/// Ironwood delivery transactions without invoking `zakura-chain`'s deserializer.
+pub fn validate_and_hash_transaction(
+    tx_bytes: &[u8],
+) -> Result<transaction::Hash, SerializationError> {
+    txid_from_slice(tx_bytes)
+}
+
+/// Computes `(txid, auth_digest)` for a single serialized transaction slice.
+///
+/// For v7 transactions carrying Ironwood delivery variant `(4, 2)`, hashes directly from raw
+/// bytes using ZIP 248. For all other transactions, delegates to `zakura_chain::zcash_deserialize`.
+pub fn validate_and_hash_wtxid(
+    tx_bytes: &[u8],
+) -> Result<(transaction::Hash, Option<[u8; 32]>), SerializationError> {
+    if tx_bytes.len() > MAX_TRANSACTION_BYTES {
+        return Err(SerializationError::Parse("transaction exceeds maximum size"));
+    }
+    if super::v7::has_v7_ironwood_delivery(tx_bytes) {
+        let (txid, auth_digest) =
+            v7::hash_v7_slice(tx_bytes).map_err(parse_to_serialization_error)?;
+        return Ok((txid, Some(auth_digest)));
+    }
+    let tx = deserialize_exact_transaction(tx_bytes)?;
+    let auth_digest = tx.auth_digest().map(|digest| digest.0);
+    Ok((tx.hash(), auth_digest))
+}
+
 /// Computes the Zcash txid for a single serialized transaction slice.
 pub(crate) fn txid_from_slice(tx_bytes: &[u8]) -> Result<transaction::Hash, SerializationError> {
     let mut reader = Reader::new(tx_bytes);
@@ -126,8 +155,13 @@ pub(crate) fn decode_coinbase_from_slice(
     Ok((height, coinbase.hash()))
 }
 
-/// Validates a serialized v7 transaction slice using Zakura's deserializer.
+/// Validates a serialized v7 transaction slice using Zakura's deserializer (or raw ZIP 248
+/// validation for Ironwood delivery variant `(4, 2)`).
 pub(crate) fn validate_v7_from_slice(tx_bytes: &[u8]) -> Result<(), SerializationError> {
+    if super::v7::has_v7_ironwood_delivery(tx_bytes) {
+        let _ = v7::hash_v7_slice(tx_bytes).map_err(parse_to_serialization_error)?;
+        return Ok(());
+    }
     let _ = deserialize_exact_transaction(tx_bytes)?;
     Ok(())
 }
@@ -204,7 +238,12 @@ fn skip_and_hash_transaction(
     if (version, overwintered) == (7, true) {
         skip_v7(reader).map_err(parse_to_serialization_error)?;
         check_tx_size(reader.offset() - start)?;
-        return Ok(deserialize_exact_transaction(&full_bytes[start..reader.offset()])?.hash());
+        let slice = &full_bytes[start..reader.offset()];
+        if super::v7::has_v7_ironwood_delivery(slice) {
+            let (txid, _) = v7::hash_v7_slice(slice).map_err(parse_to_serialization_error)?;
+            return Ok(txid);
+        }
+        return Ok(deserialize_exact_transaction(slice)?.hash());
     }
 
     let txid = skip_and_hash_pre_v7(reader, full_bytes, start, header, version, overwintered)

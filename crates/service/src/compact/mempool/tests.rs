@@ -667,3 +667,75 @@ async fn mempool_tx_enforces_shared_work_admission() {
     let first_items: Vec<_> = unconsumed.map(Result::unwrap).collect().await;
     assert_eq!(first_items.len(), 1);
 }
+
+#[tokio::test]
+async fn send_forwards_v7_ironwood_opaque_tx_raw_and_mempool_tx_gates_flag() {
+    let path = "/home/ryqford/dev/zcash/.worktrees/common-hybrid-mlkem/crates/zcash_primitives/src/transaction/v7/tests/opaque_payload_vectors.rs";
+    let Ok(src) = std::fs::read_to_string(path) else {
+        return;
+    };
+    // Pick vector #4 (the smallest opaque-payload v7 transaction, 6314 bytes).
+    let mut pos = 0usize;
+    let mut chosen = None;
+    let mut idx = 0usize;
+    while let Some(rel) = src[pos..].find("tx: concat!(") {
+        let start = pos + rel + "tx: concat!(".len();
+        let end = start + src[start..].find("),").unwrap();
+        let hex_str: String = src[start..end]
+            .split('"')
+            .enumerate()
+            .filter_map(|(i, s)| (i % 2 == 1).then_some(s))
+            .collect();
+        let txid_marker = "txid: \"";
+        let txid_start = end + src[end..].find(txid_marker).unwrap() + txid_marker.len();
+        let expected_txid = src[txid_start..txid_start + 64].to_owned();
+        if idx == 4 {
+            let mut raw = hex::decode(&expected_txid).unwrap();
+            raw.reverse();
+            chosen = Some((hex_str, hex::encode(raw)));
+            break;
+        }
+        pos = txid_start + 64;
+        idx += 1;
+    }
+    let (tx_hex, expected_txid) = chosen.expect("vector #4 exists");
+    let tx_bytes = hex::decode(&tx_hex).unwrap();
+
+    let reply_txid = expected_txid.clone();
+    let mock = MockNode::start(move |_, call| match call.body["method"].as_str().unwrap_or_default() {
+        "getblockchaininfo" => {
+            Reply::Result(serde_json::to_value(GetBlockchainInfoResponse::default()).unwrap())
+        }
+        "getblockhash" => Reply::Result(json!(Network::Mainnet.genesis_hash().to_string())),
+        "getaddressbalance" => Reply::Result(json!({"balance": 0, "received": 0})),
+        "sendrawtransaction" => Reply::Result(json!(reply_txid)),
+        _ => Reply::Result(json!([])),
+    })
+    .await;
+    let node = ZakuraClient::new(RpcClient::new(mock.config()).unwrap());
+    let backend = RemoteBackend::connect(node, Network::Mainnet).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let index =
+        Arc::new(Index::open(dir.path(), 10 << 20, "Mainnet", block::Hash([9; 32])).unwrap());
+    let state = index.state().unwrap();
+    let (_snapshots, receiver) = watch::channel(ServingSnapshot::from(state));
+    let disabled = CompactService::with_backend(index, receiver, "main", backend);
+
+    let unimpl = disabled
+        .mempool_tx(proto::GetMempoolTxRequest {
+            pool_types: vec![proto::PoolType::IronwoodOpaquePayloads as i32],
+            ..Default::default()
+        })
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(unimpl.code(), tonic::Code::Unimplemented);
+
+    let response = disabled.send_transaction(raw(tx_bytes)).await.unwrap();
+    assert_eq!(response.error_code, 0);
+    assert_eq!(response.error_message, expected_txid);
+    let sent: Vec<_> =
+        mock.seen().into_iter().filter(|seen| seen.body["method"] == "sendrawtransaction").collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].body["params"][0].as_str().unwrap(), tx_hex);
+}

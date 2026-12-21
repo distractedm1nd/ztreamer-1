@@ -14,7 +14,10 @@ use super::{
     tree_tables::pool_size,
 };
 use crate::trees::{EMPTY_TREE_RPC_BYTES, LowFrontier, RawLowFrontier, TreeNode};
-use ztreamer_chain::codec::{CompactBlockRecord, EncodedBlockRef, StoredBlock, TreeSizes};
+use ztreamer_chain::{
+    codec::{CompactBlockRecord, EncodedBlockRef, StoredBlock, TreeSizes},
+    types::IronwoodTxPayloads,
+};
 use ztreamer_snapshot::{manifest_entry::Frontiers, pool::Pool};
 
 /// The reads of an [`Index`](super::Index) in one LMDB read transaction. All reads of one
@@ -67,6 +70,14 @@ impl<'index> IndexSnapshot<'index> {
     /// Reads the block at `height`.
     pub fn block<T: StoredBlock>(&self, height: u32) -> Result<T, IndexError> {
         self.tables.read(&self.txn, self.state, height)
+    }
+
+    /// Reads the uncompressed `(4, 2)` Ironwood opaque payloads stored for `height`, if any.
+    pub fn ironwood_payloads(
+        &self,
+        height: u32,
+    ) -> Result<Option<Vec<IronwoodTxPayloads>>, IndexError> {
+        self.tables.ironwood_payloads.get(&self.txn, height)
     }
 
     /// Resolves and reads one canonical block hash.

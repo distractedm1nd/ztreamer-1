@@ -146,6 +146,7 @@ fn prepared(height: u32) -> ParsedCompactBlock {
         sapling_additions: count,
         orchard_additions: count,
         ironwood_additions: count,
+        ironwood_payloads: Vec::new(),
     }
 }
 

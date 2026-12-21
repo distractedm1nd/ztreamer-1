@@ -17,6 +17,48 @@ pub type EphemeralKey = [u8; 32];
 /// The first 52 bytes of a shielded output ciphertext, as the compact format keeps them.
 pub type Ciphertext = [u8; 52];
 
+/// Maximum per-action opaque payload length in a v7 `(4, 2)` Ironwood delivery bundle.
+pub const MAX_IRONWOOD_OPAQUE_PAYLOAD_BYTES: usize = 2_048;
+
+/// Opaque delivery payloads for one v7 `(4, 2)` Ironwood transaction.
+///
+/// Stored separately from compact `ironwood_actions` (`148 B/action`) so `sealed_ranges`,
+/// `mutable_blocks`, and the legacy `GetBlockRange` fast path stay unchanged.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IronwoodTxPayloads {
+    /// Zero-based transaction index within the block (`CompactTx.index`).
+    pub tx_index: u64,
+    /// Number of Ironwood actions in this transaction.
+    pub action_count: u32,
+    /// Shared per-action payload length (`0..=2048`).
+    pub payload_len: u16,
+    /// Concatenated `action_count * payload_len` raw payload bytes.
+    pub raw_bytes: Vec<u8>,
+}
+
+impl IronwoodTxPayloads {
+    /// Expands this compact representation into `action_count` per-action byte vectors,
+    /// preserving empty `0 B` payloads as `action_count` zero-length `Vec::new()` entries.
+    pub fn to_vec_of_bytes(&self) -> Vec<Vec<u8>> {
+        let len = usize::from(self.payload_len);
+        let count = self.action_count as usize;
+        if len == 0 {
+            return vec![Vec::new(); count];
+        }
+        self.raw_bytes.chunks_exact(len).take(count).map(<[u8]>::to_vec).collect()
+    }
+}
+
+/// All v7 `(4, 2)` Ironwood opaque payloads for one block, in strictly increasing `tx_index`
+/// order.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct IronwoodBlockPayloads {
+    /// Height of the block holding these payloads.
+    pub height: u32,
+    /// Non-empty list of `(4, 2)` transaction payloads in this block.
+    pub entries: Vec<IronwoodTxPayloads>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RawIndexBlock {
     pub height: block::Height,
@@ -177,6 +219,9 @@ pub struct ParsedCompactBlock {
     pub sapling_additions: u32,
     pub orchard_additions: u32,
     pub ironwood_additions: u32,
+    /// Per-transaction opaque payloads for v7 `(4, 2)` Ironwood transactions in this block.
+    /// Empty for pre-NU9 blocks and variant-0 Ironwood bundles.
+    pub ironwood_payloads: Vec<IronwoodTxPayloads>,
 }
 
 impl ParsedCompactBlock {

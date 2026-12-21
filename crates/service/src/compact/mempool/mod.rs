@@ -12,6 +12,7 @@ use tracing::Instrument as _;
 use zakura_chain::{serialization::ZcashDeserialize as _, transaction::Transaction};
 use zakura_rpc::server::error::LegacyCode;
 use ztreamer_backend::{Rejection, Submission};
+use ztreamer_chain::parser::validate_and_hash_transaction;
 use ztreamer_protocol::proto;
 
 pub(crate) use self::cache::MempoolCache;
@@ -46,13 +47,18 @@ impl CompactService {
             )));
         }
         // Zakura answers `sendrawtransaction` for bytes that do not parse with this code and
-        // the parse error, and `lightwalletd` passes that on.
-        let submission = match Transaction::zcash_deserialize(request.data.as_slice()) {
-            Ok(transaction) => self.backend.submit_transaction(transaction).await?,
-            Err(error) => Submission::Rejected(Rejection::new(
-                LegacyCode::Deserialization.into(),
-                error.to_string(),
-            )),
+        // the parse error, and `lightwalletd` passes that on. Validate via `ztreamer_chain::parser`
+        // so v7 `(4, 2)` Ironwood delivery transactions are forwarded raw without hitting
+        // `zakura-chain 17.2.0`'s deserializer, while preserving Zakura's exact error message for
+        // non-`(4, 2)` invalid bytes.
+        let submission = match validate_and_hash_transaction(request.data.as_slice()) {
+            Ok(_txid) => self.backend.submit_raw_transaction(request.data).await?,
+            Err(parse_error) => {
+                let message = Transaction::zcash_deserialize(request.data.as_slice())
+                    .err()
+                    .map_or_else(|| parse_error.to_string(), |err| err.to_string());
+                Submission::Rejected(Rejection::new(LegacyCode::Deserialization.into(), message))
+            }
         };
         Ok(send_response(submission))
     }
@@ -134,8 +140,11 @@ impl CompactService {
         &self,
         request: proto::GetMempoolTxRequest,
     ) -> Result<RpcStream<proto::CompactTx>, Status> {
-        let pools =
-            PoolSelection::from_mempool_request(&request.pool_types, self.pq_compact_support)?;
+        let pools = PoolSelection::from_mempool_request(
+            &request.pool_types,
+            self.pq_compact_support,
+            self.ironwood_payload_support,
+        )?;
         let permit = self.work_limit(WorkClass::Mempool).admit().await?;
         let snapshot = self.mempool.snapshot().await?;
         if snapshot.transactions.is_empty() {

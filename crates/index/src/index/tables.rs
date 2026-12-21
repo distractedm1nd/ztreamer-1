@@ -19,8 +19,12 @@ use super::{
     range_meta::RangeMetaTable,
     tree_tables::{TreeLows, TreeNodes},
 };
-use ztreamer_chain::codec::{
-    CodecError, CompactBlockRecord, EncodedBlockRef, RangeDecoder, StoredBlock, TreeSizes,
+use ztreamer_chain::{
+    codec::{
+        CodecError, CompactBlockRecord, EncodedBlockRef, RangeDecoder, StoredBlock, TreeSizes,
+        decode_ironwood_payloads, encode_ironwood_payloads,
+    },
+    types::IronwoodTxPayloads,
 };
 
 type HeightDb = Database<U32<BigEndian>, Bytes>;
@@ -31,7 +35,7 @@ pub(crate) const fn range_start(height: u32) -> u32 {
     height - height % RANGE_SIZE
 }
 
-/// Handles to the seven databases of one LMDB environment.
+/// Handles to the eight databases of one LMDB environment.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Tables {
     pub(crate) metadata: Metadata,
@@ -41,14 +45,15 @@ pub(crate) struct Tables {
     pub(crate) range_meta: RangeMetaTable,
     pub(crate) tree_nodes: TreeNodes,
     pub(crate) tree_lows: TreeLows,
+    pub(crate) ironwood_payloads: IronwoodPayloads,
 }
 
 impl Tables {
     /// The number of named databases.
-    pub(crate) const COUNT: u32 = 7;
+    pub(crate) const COUNT: u32 = 8;
 
-    /// Opens the seven named databases, and creates the ones that do not exist. An index from
-    /// before the tree tables gets them empty.
+    /// Opens the eight named databases, and creates the ones that do not exist. An index from
+    /// before the tree or Ironwood payload tables gets them empty.
     pub(crate) fn open(env: &Env, txn: &mut RwTxn<'_>) -> Result<Self, IndexError> {
         Ok(Self {
             metadata: Metadata::new(env.create_database(txn, Some("metadata"))?),
@@ -58,6 +63,9 @@ impl Tables {
             range_meta: RangeMetaTable::new(env.create_database(txn, Some("range_meta"))?),
             tree_nodes: TreeNodes::new(env.create_database(txn, Some("tree_nodes"))?),
             tree_lows: TreeLows::new(env.create_database(txn, Some("tree_lows"))?),
+            ironwood_payloads: IronwoodPayloads(
+                env.create_database(txn, Some("ironwood_payloads"))?,
+            ),
         })
     }
 
@@ -417,6 +425,57 @@ impl HashIndex {
         if self.get(txn, &record.hash)? != Some(record.height) {
             return Err(IndexError::HashIndex { height: record.height });
         }
+        Ok(())
+    }
+}
+
+/// Uncompressed opaque payloads of v7 `(4, 2)` Ironwood transactions, keyed by block height.
+///
+/// - Key: the block height, `u32` big-endian.
+/// - Value: uncompressed [`encode_ironwood_payloads`] output.
+///
+/// Only blocks containing at least one `(4, 2)` Ironwood transaction have a row. Pre-NU9 and
+/// variant-0 blocks occupy 0 bytes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct IronwoodPayloads(HeightDb);
+
+impl IronwoodPayloads {
+    pub(crate) fn get(
+        &self,
+        txn: &RoTxn<'_>,
+        height: u32,
+    ) -> Result<Option<Vec<IronwoodTxPayloads>>, IndexError> {
+        self.0.get(txn, &height)?.map(decode_ironwood_payloads).transpose().map_err(Into::into)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self, txn: &RoTxn<'_>) -> Result<u64, IndexError> {
+        Ok(self.0.len(txn)?)
+    }
+
+    pub(crate) fn put(
+        &self,
+        txn: &mut RwTxn<'_>,
+        height: u32,
+        entries: &[IronwoodTxPayloads],
+    ) -> Result<(), IndexError> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let encoded = encode_ironwood_payloads(entries)?;
+        Ok(self.0.put(txn, &height, encoded.as_slice())?)
+    }
+
+    /// Deletes every row with key strictly greater than `ancestor`.
+    pub(crate) fn delete_above(
+        &self,
+        txn: &mut RwTxn<'_>,
+        ancestor: u32,
+    ) -> Result<(), IndexError> {
+        let Some(start) = ancestor.checked_add(1) else {
+            return Ok(());
+        };
+        self.0.delete_range(txn, &(start..))?;
         Ok(())
     }
 }

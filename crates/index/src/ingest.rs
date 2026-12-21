@@ -7,7 +7,7 @@ use zakura_chain::block;
 use crate::index::{IndexState, WriteBatch};
 use ztreamer_chain::{
     codec::{CodecError, CompactBlockRecord, MAX_RECORD_BYTES, RANGE_SIZE, TreeSizes},
-    types::ParsedCompactBlock,
+    types::{IronwoodBlockPayloads, ParsedCompactBlock},
 };
 
 #[derive(Clone, Copy, Debug, thiserror::Error)]
@@ -165,6 +165,7 @@ impl OrderedBuilder {
         let base_generation = self.generation;
         let mut batch_bytes = 0usize;
         let mut records = Vec::new();
+        let mut ironwood_payloads = Vec::new();
 
         while let Some((block, bytes)) = self.pending.get(&self.next_height) {
             if durable_through.is_none_or(|height| block.height > height) {
@@ -205,6 +206,12 @@ impl OrderedBuilder {
             self.next_height = next_height;
             self.previous_hash = Some(block.hash);
             self.tree_sizes = end_tree_sizes;
+            if !block.ironwood_payloads.is_empty() {
+                ironwood_payloads.push(IronwoodBlockPayloads {
+                    height: block.height,
+                    entries: block.ironwood_payloads,
+                });
+            }
             records.push(CompactBlockRecord {
                 height: block.height,
                 hash: block.hash,
@@ -219,7 +226,7 @@ impl OrderedBuilder {
             return Ok(None);
         }
         self.generation = self.generation.checked_add(1).ok_or(IngestError::Overflow)?;
-        Ok(Some(WriteBatch { base_generation, seal_through, records }))
+        Ok(Some(WriteBatch { base_generation, seal_through, records, ironwood_payloads }))
     }
 
     /// Builds batches through `through`, without a seal, until no batch is left. Returns their
@@ -229,11 +236,23 @@ impl OrderedBuilder {
         through: u32,
         max_batch_bytes: usize,
     ) -> Result<Vec<CompactBlockRecord>, IngestError> {
+        self.drain_records_with_payloads(through, max_batch_bytes).map(|(records, _)| records)
+    }
+
+    /// Builds batches through `through`, without a seal, returning both compact block records
+    /// and any non-empty per-block `(4, 2)` Ironwood payloads in height order.
+    pub fn drain_records_with_payloads(
+        &mut self,
+        through: u32,
+        max_batch_bytes: usize,
+    ) -> Result<(Vec<CompactBlockRecord>, Vec<IronwoodBlockPayloads>), IngestError> {
         let mut records = Vec::new();
+        let mut payloads = Vec::new();
         while let Some(batch) = self.build_batch(Some(through), None, max_batch_bytes)? {
-            records.extend(batch.into_records());
+            payloads.extend(batch.ironwood_payloads);
+            records.extend(batch.records);
         }
-        Ok(records)
+        Ok((records, payloads))
     }
 }
 
@@ -362,7 +381,9 @@ mod tests {
         let end_tree_sizes = batch.records.last().unwrap().end_tree_sizes;
         for threads in [1, 7] {
             let records = batch.records.clone();
-            let encoded = WriteBatch { records, ..batch }.encode(threads).unwrap();
+            let ironwood_payloads = batch.ironwood_payloads.clone();
+            let encoded =
+                WriteBatch { records, ironwood_payloads, ..batch }.encode(threads).unwrap();
             let actual: Vec<_> = encoded
                 .blocks
                 .into_iter()

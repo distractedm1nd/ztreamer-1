@@ -284,7 +284,7 @@ fn v7_rejects_malformed_bundle_maps() {
         ),
         (
             "unsupported ironwood variant",
-            encode_v7_tx(&[], &[((4, 2), &[0x00])], &[((4, 2), &[0x01])]),
+            encode_v7_tx(&[], &[((4, 4), &[0x00])], &[((4, 4), &[0x01])]),
             "unsupported v7 shielded bundle variant",
         ),
         (
@@ -1318,4 +1318,196 @@ fn non_canonical_shielded_commitments_are_rejected_at_ingest() {
             ..
         }))
     ));
+}
+
+fn build_v7_ironwood_delivery_tx(
+    n_actions: usize,
+    payload_len: usize,
+    payload_bytes: &[u8],
+    trailing: &[u8],
+    as_coinbase: bool,
+) -> Vec<u8> {
+    let mut tx = Vec::new();
+    tx.extend_from_slice(&V7_HEADER_LE);
+    tx.extend_from_slice(&V7_GROUP_ID.to_le_bytes());
+    tx.extend_from_slice(&0x3d9f_4c21u32.to_le_bytes()); // prototype NU9 branch ID
+    tx.extend_from_slice(&0u32.to_le_bytes()); // expiry
+
+    // mValuePoolDeltas: (4, 2) = 100
+    push_compact_size(&mut tx, 1);
+    push_compact_size(&mut tx, 4);
+    push_compact_size(&mut tx, 2);
+    tx.extend_from_slice(&100i64.to_le_bytes());
+
+    // Build Ironwood (4, 2) effecting bundle payload.
+    let mut iw_eff = Vec::new();
+    push_compact_size(&mut iw_eff, n_actions);
+    for i in 0..n_actions {
+        iw_eff.extend_from_slice(&[0u8; 32]); // cv
+        iw_eff.extend_from_slice(&[i as u8 + 1; 32]); // nf
+        iw_eff.extend_from_slice(&[0u8; 32]); // rk
+        let mut cmx = [0u8; 32];
+        cmx[0] = i as u8 + 2; // canonical small Pallas base field element
+        iw_eff.extend_from_slice(&cmx);
+        iw_eff.extend_from_slice(&[i as u8 + 3; 32]); // epk
+        iw_eff.extend_from_slice(&[i as u8 + 4; 580]); // encCiphertext
+        iw_eff.extend_from_slice(&[0u8; 80]); // outCiphertext
+    }
+    iw_eff.push(0x03); // flags
+    push_compact_size(&mut iw_eff, payload_len);
+    iw_eff.extend_from_slice(payload_bytes);
+    iw_eff.extend_from_slice(trailing);
+
+    // mEffectBundles
+    push_compact_size(&mut tx, if as_coinbase { 2 } else { 1 });
+    if as_coinbase {
+        let mut cb = Vec::new();
+        cb.extend_from_slice(&1u32.to_le_bytes());
+        cb.extend_from_slice(&0u64.to_le_bytes());
+        cb.push(0); // deposits
+        cb.push(0); // miner data
+        cb.push(0); // signals
+        push_compact_size(&mut tx, 1);
+        push_compact_size(&mut tx, 0);
+        push_compact_size(&mut tx, cb.len());
+        tx.extend_from_slice(&cb);
+    }
+    push_compact_size(&mut tx, 4);
+    push_compact_size(&mut tx, 2);
+    push_compact_size(&mut tx, iw_eff.len());
+    tx.extend_from_slice(&iw_eff);
+
+    // mAuthBundles: Ironwood (4, 2)
+    let mut iw_auth = Vec::new();
+    iw_auth.extend_from_slice(&[0u8; 32]); // anchor
+    push_compact_size(&mut iw_auth, 0); // proof (dummy for structural parse/hash test)
+    for _ in 0..n_actions {
+        iw_auth.push(1); // sighashInfo len
+        iw_auth.push(0); // sighash variant 0
+        iw_auth.extend_from_slice(&[0u8; 64]); // spendAuthSig
+    }
+    iw_auth.push(1); // binding sighashInfo len
+    iw_auth.push(0);
+    iw_auth.extend_from_slice(&[0u8; 64]); // bindingSig
+
+    push_compact_size(&mut tx, 1);
+    push_compact_size(&mut tx, 4);
+    push_compact_size(&mut tx, 2);
+    push_compact_size(&mut tx, iw_auth.len());
+    tx.extend_from_slice(&iw_auth);
+
+    tx
+}
+
+#[test]
+fn v7_ironwood_delivery_parses_payloads_and_enforces_bounds() {
+    let dummy_txid = transaction::Hash([0x11; 32]);
+
+    // Non-empty 32-byte payloads across 2 actions.
+    let mut raw = Vec::new();
+    raw.extend_from_slice(&[0xaa; 32]);
+    raw.extend_from_slice(&[0xbb; 32]);
+    let tx = build_v7_ironwood_delivery_tx(2, 32, &raw, &[], false);
+    let (compact, payloads) = parse_transaction_with_payloads(&tx, dummy_txid, 3).unwrap();
+    assert_eq!(compact.ironwood_actions.len(), 2);
+    let payloads = payloads.unwrap();
+    assert_eq!(payloads.tx_index, 3);
+    assert_eq!(payloads.action_count, 2);
+    assert_eq!(payloads.payload_len, 32);
+    assert_eq!(payloads.to_vec_of_bytes(), vec![vec![0xaa; 32], vec![0xbb; 32]]);
+    let encoded = crate::codec::encode_ironwood_payloads(std::slice::from_ref(&payloads)).unwrap();
+    assert_eq!(crate::codec::decode_ironwood_payloads(&encoded).unwrap(), vec![payloads]);
+    assert!(validate_and_hash_transaction(&tx).is_ok());
+    let (_, auth_digest) = validate_and_hash_wtxid(&tx).unwrap();
+    assert!(auth_digest.is_some());
+
+    // Empty 0-byte payloads preserve nActions zero-length entries.
+    let empty_tx = build_v7_ironwood_delivery_tx(3, 0, &[], &[], false);
+    let (compact, payloads) = parse_transaction_with_payloads(&empty_tx, dummy_txid, 1).unwrap();
+    assert_eq!(compact.ironwood_actions.len(), 3);
+    let payloads = payloads.unwrap();
+    assert_eq!(payloads.payload_len, 0);
+    assert_eq!(payloads.action_count, 3);
+    assert_eq!(payloads.to_vec_of_bytes(), vec![Vec::<u8>::new(); 3]);
+    let encoded = crate::codec::encode_ironwood_payloads(std::slice::from_ref(&payloads)).unwrap();
+    assert_eq!(crate::codec::decode_ironwood_payloads(&encoded).unwrap(), vec![payloads]);
+    assert!(validate_and_hash_transaction(&empty_tx).is_ok());
+
+    // Maximum allowed payload length (2048 B) succeeds.
+    let max_bytes = vec![0x42; 2048];
+    let max_tx = build_v7_ironwood_delivery_tx(1, 2048, &max_bytes, &[], false);
+    let (_, payloads) = parse_transaction_with_payloads(&max_tx, dummy_txid, 0).unwrap();
+    assert_eq!(payloads.unwrap().payload_len, 2048);
+
+    // Payload length > 2048 is rejected.
+    let over_bytes = vec![0x42; 2049];
+    let over_tx = build_v7_ironwood_delivery_tx(1, 2049, &over_bytes, &[], false);
+    assert!(matches!(
+        parse_transaction_with_payloads(&over_tx, dummy_txid, 0),
+        Err(TransactionParseError::LengthLimit { .. })
+    ));
+
+    // Truncated payload is rejected.
+    let trunc_tx = build_v7_ironwood_delivery_tx(2, 32, &[0xaa; 31], &[], false);
+    assert!(matches!(
+        parse_transaction_with_payloads(&trunc_tx, dummy_txid, 0),
+        Err(TransactionParseError::Truncated { .. })
+    ));
+
+    // Trailing bytes inside bundle payload are rejected.
+    let trailing_tx = build_v7_ironwood_delivery_tx(1, 16, &[0xaa; 16], &[0x00], false);
+    assert!(matches!(
+        parse_transaction_with_payloads(&trailing_tx, dummy_txid, 0),
+        Err(TransactionParseError::TrailingBytes { .. })
+    ));
+
+    // Coinbase with (4, 2) is rejected.
+    let coinbase_tx = build_v7_ironwood_delivery_tx(1, 16, &[0xaa; 16], &[], true);
+    assert!(matches!(
+        parse_transaction_with_payloads(&coinbase_tx, dummy_txid, 0),
+        Err(TransactionParseError::InvalidV7Bundle { .. })
+    ));
+}
+
+#[test]
+fn v7_ironwood_delivery_txid_matches_official_vector_structure() {
+    // Load the official opaque-payload vectors from common-hybrid-mlkem if present on this machine.
+    let path = "/home/ryqford/dev/zcash/.worktrees/common-hybrid-mlkem/crates/zcash_primitives/src/transaction/v7/tests/opaque_payload_vectors.rs";
+    let Ok(src) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let mut pos = 0usize;
+    let mut checked = 0usize;
+    while let Some(rel) = src[pos..].find("tx: concat!(") {
+        let concat_start = pos + rel + "tx: concat!(".len();
+        let concat_end = concat_start + src[concat_start..].find("),").unwrap();
+        let hex_str: String = src[concat_start..concat_end]
+            .split('"')
+            .enumerate()
+            .filter_map(|(i, s)| (i % 2 == 1).then_some(s))
+            .collect();
+        let tx_bytes = decode_hex(&hex_str);
+
+        let txid_marker = "txid: \"";
+        let txid_start = concat_end + src[concat_end..].find(txid_marker).unwrap() + txid_marker.len();
+        let expected_txid = &src[txid_start..txid_start + 64];
+
+        let auth_marker = "auth_digest: \"";
+        let auth_start = txid_start + src[txid_start..].find(auth_marker).unwrap() + auth_marker.len();
+        let expected_auth = &src[auth_start..auth_start + 64];
+
+        let (actual_txid, actual_auth) = validate_and_hash_wtxid(&tx_bytes).unwrap();
+        let txid_hex: String = actual_txid.0.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(txid_hex, expected_txid, "vector {checked} txid");
+        let auth_hex: String = actual_auth
+            .expect("v7 delivery tx has auth_digest")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(auth_hex, expected_auth, "vector {checked} auth_digest");
+
+        pos = auth_start + 64;
+        checked += 1;
+    }
+    assert_eq!(checked, 6);
 }

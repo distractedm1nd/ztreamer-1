@@ -32,7 +32,7 @@ use zakura_chain::{
     transaction::{self, UnminedTx},
 };
 use zakura_state::HashOrHeight;
-use ztreamer_backend::{BackendError, Subtrees, TreeState};
+use ztreamer_backend::{BackendError, RawMempoolTx, Subtrees, TreeState};
 
 use error::NodeCallError;
 use fetched_transaction::FetchedTransaction;
@@ -67,6 +67,8 @@ pub struct RemoteBackend {
     tree_states: Mutex<LruCache<block::Hash, TreeState>>,
     /// The transactions of the latest `getrawmempool` answer. The node mempool bounds it.
     mempool: Mutex<HashMap<transaction::Hash, UnminedTx>>,
+    /// Raw bytes of the latest `getrawmempool` answer, including v7 `(4, 2)` transactions.
+    mempool_raw: Mutex<HashMap<transaction::Hash, RawMempoolTx>>,
 }
 
 impl std::fmt::Debug for RemoteBackend {
@@ -100,6 +102,7 @@ impl RemoteBackend {
             pq_address_index,
             tree_states: Mutex::new(LruCache::new(TREE_CACHE_ENTRIES)),
             mempool: Mutex::default(),
+            mempool_raw: Mutex::default(),
         })
     }
 
@@ -111,6 +114,11 @@ impl RemoteBackend {
     /// Locks the mempool cache. A panic in another holder leaves the cache valid.
     fn lock_mempool(&self) -> MutexGuard<'_, HashMap<transaction::Hash, UnminedTx>> {
         self.mempool.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Locks the raw mempool cache. A panic in another holder leaves the cache valid.
+    fn lock_mempool_raw(&self) -> MutexGuard<'_, HashMap<transaction::Hash, RawMempoolTx>> {
+        self.mempool_raw.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Returns the completed subtrees of `P` from `start`. Returns at most `limit` subtrees.
@@ -174,6 +182,27 @@ impl RemoteBackend {
         let unmined = UnminedTx::from(fetched.decode().await?);
         self.lock_mempool().insert(id, unmined.clone());
         Ok(Some(unmined))
+    }
+
+    /// Returns a raw mempool transaction from the cache or the node, supporting v7 `(4, 2)`
+    /// Ironwood delivery transactions without invoking `zakura-chain`'s deserializer.
+    async fn mempool_raw_transaction(
+        &self,
+        id: transaction::Hash,
+    ) -> Result<Option<RawMempoolTx>, BackendError> {
+        let cached = self.lock_mempool_raw().get(&id).cloned();
+        if cached.is_some() {
+            return Ok(cached);
+        }
+        let Some(fetched) = self.fetch_transaction(id).await? else {
+            return Ok(None);
+        };
+        if fetched.height().is_some() {
+            return Ok(None);
+        }
+        let entry = fetched.decode_raw_mempool().await?;
+        self.lock_mempool_raw().insert(id, entry.clone());
+        Ok(Some(entry))
     }
 }
 

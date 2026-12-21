@@ -67,6 +67,7 @@ pub struct CompactService {
     mempool: Arc<MempoolCache>,
     ping_enabled: bool,
     pq_compact_support: bool,
+    ironwood_payload_support: bool,
 }
 
 impl std::fmt::Debug for CompactService {
@@ -75,6 +76,7 @@ impl std::fmt::Debug for CompactService {
             .field("chain_name", &self.chain_name)
             .field("ping_enabled", &self.ping_enabled)
             .field("pq_compact_support", &self.pq_compact_support)
+            .field("ironwood_payload_support", &self.ironwood_payload_support)
             .finish_non_exhaustive()
     }
 }
@@ -106,6 +108,7 @@ impl CompactService {
             mempool,
             ping_enabled: false,
             pq_compact_support: false,
+            ironwood_payload_support: false,
         }
     }
 
@@ -128,6 +131,14 @@ impl CompactService {
     /// is set. Off by default.
     pub const fn with_pq_compact_support(mut self, enabled: bool) -> Self {
         self.pq_compact_support = enabled;
+        self
+    }
+
+    /// Serves `CompactTx.ironwoodOpaquePayloads` from the uncompressed `ironwood_payloads` LMDB
+    /// table or volatile head in `GetBlockRange` and `GetMempoolTx`, and sets
+    /// `LightdInfo.ironwoodOpaquePayloadSupport` when `enabled` is set. Off by default.
+    pub const fn with_ironwood_payload_support(mut self, enabled: bool) -> Self {
+        self.ironwood_payload_support = enabled;
         self
     }
 
@@ -245,6 +256,7 @@ impl CompactService {
             lightwallet_protocol_version: "v0.7.0-pq.1".to_owned(),
             pq_transparent_support: self.backend.supports_pq_transparent(),
             pq_compact_support: self.pq_compact_support,
+            ironwood_opaque_payload_support: self.ironwood_payload_support,
             ..Default::default()
         }
     }

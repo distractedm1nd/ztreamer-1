@@ -20,19 +20,24 @@
 use crate::{
     Digest,
     epk_shift::shifted_ephemeral_key,
-    types::{CompactSaplingOutput, CompactShieldedAction, CompactTransaction, v7_compact_fee},
+    types::{
+        CompactSaplingOutput, CompactShieldedAction, CompactTransaction, IronwoodTxPayloads,
+        MAX_IRONWOOD_OPAQUE_PAYLOAD_BYTES, v7_compact_fee,
+    },
 };
 
 use super::{
     COMPACT_CIPHERTEXT_BYTES, MAX_TRANSACTION_BYTES, TransactionParseError, reader::Reader,
 };
 
-const BUNDLE_TYPE_COINBASE: u32 = 1;
-const BUNDLE_TYPE_SAPLING: u32 = 2;
-const BUNDLE_TYPE_ORCHARD: u32 = 3;
-const BUNDLE_TYPE_IRONWOOD: u32 = 4;
-const BUNDLE_TYPE_FEE: u32 = 5;
-const BUNDLE_VARIANT_0: u32 = 0;
+pub(crate) const BUNDLE_TYPE_TRANSPARENT: u32 = 0;
+pub(crate) const BUNDLE_TYPE_COINBASE: u32 = 1;
+pub(crate) const BUNDLE_TYPE_SAPLING: u32 = 2;
+pub(crate) const BUNDLE_TYPE_ORCHARD: u32 = 3;
+pub(crate) const BUNDLE_TYPE_IRONWOOD: u32 = 4;
+pub(crate) const BUNDLE_TYPE_FEE: u32 = 5;
+pub(crate) const BUNDLE_VARIANT_0: u32 = 0;
+pub(crate) const BUNDLE_VARIANT_2: u32 = 2;
 
 /// Minimum encoded bytes per `mValuePoolDeltas` entry: type (1) + variant (1) + i64 delta (8).
 const MIN_DELTA_ENTRY_BYTES: usize = 10;
@@ -51,10 +56,13 @@ struct BundleEntry<'a> {
 
 /// Parses the three ZIP 248 bundle maps of a v7 transaction and fills `compact` with any Sapling,
 /// Orchard, or Ironwood scanning data present in `mEffectBundles`.
+///
+/// For Ironwood delivery variant `(4, 2)`, returns the transaction's opaque payload entry so the
+/// caller can store it outside `sealed_ranges` / `mutable_blocks`.
 pub(crate) fn parse_v7_bundles(
     reader: &mut Reader<'_>,
     compact: &mut CompactTransaction,
-) -> Result<(), TransactionParseError> {
+) -> Result<Option<IronwoodTxPayloads>, TransactionParseError> {
     let (deltas, fee_delta) = read_delta_map(reader)?;
     let effects = read_bundle_map(reader)?;
     let auths = read_bundle_map(reader)?;
@@ -64,6 +72,7 @@ pub(crate) fn parse_v7_bundles(
 
     let is_coinbase = effects.binary_search_by_key(&BUNDLE_TYPE_COINBASE, |e| e.bundle.0).is_ok();
     compact.fee = fee_delta.map_or(0, |delta| v7_compact_fee(delta, is_coinbase));
+    let mut ironwood_payloads = None;
 
     for entry in &effects {
         match entry.bundle {
@@ -81,6 +90,23 @@ pub(crate) fn parse_v7_bundles(
                 require_auth(&auths, entry.bundle, entry.offset)?;
                 compact.ironwood_actions =
                     parse_v7_orchard_effects(entry.payload, entry.offset, entry.payload_offset)?;
+            }
+            (BUNDLE_TYPE_IRONWOOD, BUNDLE_VARIANT_2) => {
+                if is_coinbase {
+                    return Err(TransactionParseError::InvalidV7Bundle {
+                        offset: entry.offset,
+                        reason: "a coinbase transaction cannot contain Ironwood delivery variant 2",
+                    });
+                }
+                require_auth(&auths, entry.bundle, entry.offset)?;
+                let (actions, payloads) = parse_v7_ironwood_delivery_effects(
+                    compact.index,
+                    entry.payload,
+                    entry.offset,
+                    entry.payload_offset,
+                )?;
+                compact.ironwood_actions = actions;
+                ironwood_payloads = Some(payloads);
             }
             (BUNDLE_TYPE_IRONWOOD, 3) => {
                 if effects.len() != 1 || auths.len() != 1 || auths[0].payload.is_empty() {
@@ -101,7 +127,32 @@ pub(crate) fn parse_v7_bundles(
         }
     }
 
-    Ok(())
+    Ok(ironwood_payloads)
+}
+
+/// Fast structural scan returning `true` when `tx_bytes` is a v7 transaction whose
+/// `mEffectBundles` (or `mValuePoolDeltas`) contains `(BUNDLE_TYPE_IRONWOOD, 2)`.
+pub(crate) fn has_v7_ironwood_delivery(tx_bytes: &[u8]) -> bool {
+    let Some(header) = tx_bytes.get(..4) else {
+        return false;
+    };
+    if header != super::V7_HEADER_LE {
+        return false;
+    }
+    let mut reader = Reader::new(tx_bytes);
+    if reader.skip(16).is_err() {
+        return false;
+    }
+    let Ok((deltas, _)) = read_delta_map(&mut reader) else {
+        return false;
+    };
+    if deltas.iter().any(|&(bundle, _)| bundle == (BUNDLE_TYPE_IRONWOOD, BUNDLE_VARIANT_2)) {
+        return true;
+    }
+    let Ok(effects) = read_bundle_map(&mut reader) else {
+        return false;
+    };
+    effects.iter().any(|entry| entry.bundle == (BUNDLE_TYPE_IRONWOOD, BUNDLE_VARIANT_2))
 }
 
 fn read_bundle_id(reader: &mut Reader<'_>) -> Result<BundleId, TransactionParseError> {
@@ -268,6 +319,36 @@ fn parse_v7_orchard_effects(
     sub.skip(1)?;
     sub.finish()?;
     Ok(actions)
+}
+
+fn parse_v7_ironwood_delivery_effects(
+    tx_index: u64,
+    payload: &[u8],
+    offset: usize,
+    payload_offset: usize,
+) -> Result<(Vec<CompactShieldedAction>, IronwoodTxPayloads), TransactionParseError> {
+    let mut sub = Reader::with_base(payload, payload_offset);
+    let actions = sub.action_prefixes()?;
+    if actions.is_empty() {
+        return Err(TransactionParseError::InvalidV7Bundle {
+            offset,
+            reason: "an empty v7 Orchard-protocol bundle must be omitted",
+        });
+    }
+    // Single-byte flags field follows the action descriptions in ZIP 248.
+    sub.skip(1)?;
+    let len_offset = sub.offset();
+    let payload_len = sub.compact_size(MAX_IRONWOOD_OPAQUE_PAYLOAD_BYTES)?;
+    let total_bytes = actions
+        .len()
+        .checked_mul(payload_len)
+        .ok_or(TransactionParseError::LengthLimit { offset: len_offset })?;
+    let raw_bytes = sub.take(total_bytes)?.to_vec();
+    sub.finish()?;
+    let action_count = u32::try_from(actions.len())
+        .map_err(|_| TransactionParseError::LengthLimit { offset })?;
+    let payload_len = u16::try_from(payload_len).expect("bound checked against 2048");
+    Ok((actions, IronwoodTxPayloads { tx_index, action_count, payload_len, raw_bytes }))
 }
 
 // The recovery proof pairs each nullifier with a new output, including padding.
