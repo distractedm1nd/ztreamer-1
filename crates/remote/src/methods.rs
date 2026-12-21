@@ -164,8 +164,12 @@ impl ZakuraClient {
     }
 
     /// `getblockchaininfo`: the chain, the tip and the value pools.
+    ///
+    /// Drops entries from `upgrades` whose `name` is not recognized by `zakura-chain 17.2.0`
+    /// (such as prototype `NU9`), keeping all known upgrades and tip consensus fields intact.
     pub async fn get_blockchain_info(&self) -> Result<GetBlockchainInfoResponse, RpcError> {
-        self.call(Method::GetBlockchainInfo, ()).await
+        let value: serde_json::Value = self.call(Method::GetBlockchainInfo, ()).await?;
+        decode_blockchain_info(value)
     }
 
     /// `getblockcount`: the height of the tip. This is the cheapest call that gives the tip.
@@ -435,6 +439,26 @@ struct GetStandardFeeResponse {
     version: u32,
 }
 
+/// Decodes a `getblockchaininfo` JSON value while ignoring `upgrades` entries whose `name`
+/// `zakura-chain 17.2.0` does not know (such as prototype `NU9`).
+fn decode_blockchain_info(
+    mut value: serde_json::Value,
+) -> Result<GetBlockchainInfoResponse, RpcError> {
+    if let Some(upgrades) = value.get_mut("upgrades").and_then(serde_json::Value::as_object_mut) {
+        upgrades.retain(|_, info| {
+            let Some(name) = info.get("name") else {
+                return true;
+            };
+            serde_json::from_value::<zakura_rpc::client::zakura_chain::parameters::NetworkUpgrade>(
+                name.clone(),
+            )
+            .is_ok()
+        });
+    }
+    serde_json::from_value(value)
+        .map_err(|error| RpcError::decode_custom(Method::GetBlockchainInfo.name(), error))
+}
+
 /// Decodes a hex string using SIMD [`const_hex::decode`], rejecting `0x`/`0X` prefixes for
 /// parity with `hex::decode`.
 pub(crate) fn decode_hex(hex: &str) -> Result<Vec<u8>, const_hex::FromHexError> {
@@ -564,5 +588,26 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<RawTransactionMeta>(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn getblockchaininfo_ignores_unknown_nu9_upgrade_entry() {
+        let mut fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/vectors/getblockchaininfo.json")).unwrap();
+        let upgrades = fixture["upgrades"].as_object_mut().unwrap();
+        let known_count = upgrades.len();
+        upgrades.insert(
+            "3d9f4c21".to_owned(),
+            serde_json::json!({
+                "name": "NU9",
+                "activationheight": 1,
+                "status": "active"
+            }),
+        );
+        fixture["consensus"]["chaintip"] = serde_json::json!("3d9f4c21");
+        fixture["consensus"]["nextblock"] = serde_json::json!("3d9f4c21");
+
+        let parsed = decode_blockchain_info(fixture).unwrap();
+        assert_eq!(parsed.upgrades().len(), known_count);
     }
 }
