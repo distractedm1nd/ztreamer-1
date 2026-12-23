@@ -143,7 +143,7 @@ impl CompactService {
         let pools = PoolSelection::from_mempool_request(
             &request.pool_types,
             self.pq_compact_support,
-            self.ironwood_payload_support,
+            self.effective_ironwood_payload_support(&self.snapshot()),
         )?;
         let permit = self.work_limit(WorkClass::Mempool).admit().await?;
         let snapshot = self.mempool.snapshot().await?;

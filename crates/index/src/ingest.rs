@@ -166,6 +166,7 @@ impl OrderedBuilder {
         let mut batch_bytes = 0usize;
         let mut records = Vec::new();
         let mut ironwood_payloads = Vec::new();
+        let mut ironwood_payloads_complete = true;
 
         while let Some((block, bytes)) = self.pending.get(&self.next_height) {
             if durable_through.is_none_or(|height| block.height > height) {
@@ -206,6 +207,7 @@ impl OrderedBuilder {
             self.next_height = next_height;
             self.previous_hash = Some(block.hash);
             self.tree_sizes = end_tree_sizes;
+            ironwood_payloads_complete &= block.ironwood_payloads_complete;
             if !block.ironwood_payloads.is_empty() {
                 ironwood_payloads.push(IronwoodBlockPayloads {
                     height: block.height,
@@ -226,7 +228,13 @@ impl OrderedBuilder {
             return Ok(None);
         }
         self.generation = self.generation.checked_add(1).ok_or(IngestError::Overflow)?;
-        Ok(Some(WriteBatch { base_generation, seal_through, records, ironwood_payloads }))
+        Ok(Some(WriteBatch {
+            base_generation,
+            seal_through,
+            records,
+            ironwood_payloads,
+            ironwood_payloads_complete,
+        }))
     }
 
     /// Builds batches through `through`, without a seal, until no batch is left. Returns their
@@ -236,23 +244,26 @@ impl OrderedBuilder {
         through: u32,
         max_batch_bytes: usize,
     ) -> Result<Vec<CompactBlockRecord>, IngestError> {
-        self.drain_records_with_payloads(through, max_batch_bytes).map(|(records, _)| records)
+        self.drain_records_with_payloads(through, max_batch_bytes).map(|(records, _, _)| records)
     }
 
     /// Builds batches through `through`, without a seal, returning both compact block records
-    /// and any non-empty per-block `(4, 2)` Ironwood payloads in height order.
+    /// and any non-empty per-block `(4, 2)` Ironwood payloads in height order, along with
+    /// whether all drained blocks came from a payload-complete source.
     pub fn drain_records_with_payloads(
         &mut self,
         through: u32,
         max_batch_bytes: usize,
-    ) -> Result<(Vec<CompactBlockRecord>, Vec<IronwoodBlockPayloads>), IngestError> {
+    ) -> Result<(Vec<CompactBlockRecord>, Vec<IronwoodBlockPayloads>, bool), IngestError> {
         let mut records = Vec::new();
         let mut payloads = Vec::new();
+        let mut complete = true;
         while let Some(batch) = self.build_batch(Some(through), None, max_batch_bytes)? {
+            complete &= batch.ironwood_payloads_complete;
             payloads.extend(batch.ironwood_payloads);
             records.extend(batch.records);
         }
-        Ok((records, payloads))
+        Ok((records, payloads, complete))
     }
 }
 
@@ -279,6 +290,7 @@ mod tests {
             }],
             orchard_actions: Vec::new(),
             ironwood_actions: Vec::new(),
+            ironwood_bundle_variant: 0,
         });
         first.sapling_additions = 1;
         let mut builder = OrderedBuilder::new(IndexState::default(), 1_000_000).unwrap();
@@ -369,6 +381,7 @@ mod tests {
                 sapling_outputs: Vec::new(),
                 orchard_actions: Vec::new(),
                 ironwood_actions: Vec::new(),
+                ironwood_bundle_variant: 0,
             });
             builder.push(block).unwrap();
         }

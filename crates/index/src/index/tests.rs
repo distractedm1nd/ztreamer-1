@@ -1375,6 +1375,7 @@ fn ironwood_payloads_store_only_v2_blocks_and_unwind_on_reorg() {
             BlockId::new(5, record(5, Vec::new()).hash),
             replacement,
             &[],
+            true,
             None,
         )
         .unwrap();

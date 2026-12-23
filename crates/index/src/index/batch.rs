@@ -20,6 +20,8 @@ pub struct WriteBatch {
     pub(crate) records: Vec<CompactBlockRecord>,
     /// Uncompressed `(4, 2)` Ironwood payloads for blocks in this batch that contain them.
     pub(crate) ironwood_payloads: Vec<IronwoodBlockPayloads>,
+    /// `true` iff every block in this batch came from a payload-complete parser.
+    pub(crate) ironwood_payloads_complete: bool,
 }
 
 impl WriteBatch {
@@ -70,6 +72,7 @@ impl WriteBatch {
             blocks,
             end_tree_sizes,
             ironwood_payloads: self.ironwood_payloads,
+            ironwood_payloads_complete: self.ironwood_payloads_complete,
         })
     }
 }
@@ -85,6 +88,8 @@ pub struct EncodedBatch {
     pub(crate) end_tree_sizes: TreeSizes,
     /// Uncompressed `(4, 2)` Ironwood payloads for blocks in this batch that contain them.
     pub(crate) ironwood_payloads: Vec<IronwoodBlockPayloads>,
+    /// `true` iff every block in this batch came from a payload-complete parser.
+    pub(crate) ironwood_payloads_complete: bool,
 }
 
 impl EncodedBatch {

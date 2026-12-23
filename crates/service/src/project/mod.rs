@@ -7,19 +7,22 @@ mod wire;
 use std::collections::HashSet;
 
 use tonic::Status;
+#[cfg(test)]
+use zakura_chain::serialization::ZcashDeserialize as _;
 use zakura_chain::{
-    serialization::{BytesInDisplayOrder as _, ZcashDeserialize as _},
+    serialization::BytesInDisplayOrder as _,
     transaction,
 };
 use ztreamer_chain::{
-    parser::parse_transaction_with_payloads,
+    parser::{parse_transaction_transparent, parse_transaction_with_payloads},
     types::{CompactShieldedAction, CompactTransaction, IronwoodTxPayloads},
 };
 use ztreamer_protocol::proto;
 
-use self::transparent::{legacy_transparent_io, pq_transparent_io};
+#[cfg(test)]
+use self::transparent::add_transparent_txs;
 pub(crate) use self::{
-    transparent::{TransparentOverlay, add_transparent_txs},
+    transparent::{TransparentOverlay, add_transparent_txs_from_raw},
     wire::WireProjector,
 };
 
@@ -181,21 +184,63 @@ impl PoolSelection {
 }
 
 /// Attaches decoded `(4, 2)` Ironwood opaque payloads onto matching `CompactTx` entries by
-/// `tx_index`.
+/// `tx_index`, verifying complete consumption, strictly increasing indices, variant match,
+/// action-count equality, and exact 1,600-byte entry sizing.
 pub(crate) fn attach_ironwood_payloads(
     block: &mut proto::CompactBlock,
     payloads: &[IronwoodTxPayloads],
-) {
+) -> Result<(), Status> {
+    let mut prev_index: Option<u64> = None;
+    for entry in payloads {
+        if prev_index.is_some_and(|prev| entry.tx_index <= prev) {
+            return Err(Status::internal(format!(
+                "block {}: ironwood_payloads tx_index {} is not strictly increasing",
+                block.height, entry.tx_index
+            )));
+        }
+        prev_index = Some(entry.tx_index);
+    }
     let mut next = 0usize;
     for tx in &mut block.vtx {
-        while next < payloads.len() && payloads[next].tx_index < tx.index {
+        let entry = payloads.get(next).filter(|entry| entry.tx_index == tx.index);
+        if tx.ironwood_bundle_variant == 2 {
+            let entry = entry.ok_or_else(|| {
+                Status::internal(format!(
+                    "block {} tx {}: missing ironwood_payloads row for variant-2 bundle",
+                    block.height, tx.index
+                ))
+            })?;
+            if entry.action_count as usize != tx.ironwood_actions.len() {
+                return Err(Status::internal(format!(
+                    "block {} tx {}: ironwood payload action_count {} != ironwoodActions len {}",
+                    block.height,
+                    tx.index,
+                    entry.action_count,
+                    tx.ironwood_actions.len()
+                )));
+            }
+            tx.ironwood_opaque_payloads = entry.try_to_vec_of_bytes().map_err(|error| {
+                Status::internal(format!(
+                    "block {} tx {}: corrupt ironwood payload entry: {error}",
+                    block.height, tx.index
+                ))
+            })?;
             next += 1;
-        }
-        if let Some(entry) = payloads.get(next).filter(|entry| entry.tx_index == tx.index) {
-            tx.ironwood_opaque_payloads = entry.to_vec_of_bytes();
-            next += 1;
+        } else if entry.is_some() {
+            return Err(Status::internal(format!(
+                "block {} tx {}: unexpected ironwood_payloads row for variant {}",
+                block.height, tx.index, tx.ironwood_bundle_variant
+            )));
         }
     }
+    if next != payloads.len() {
+        return Err(Status::internal(format!(
+            "block {}: {} unmatched ironwood_payloads row(s)",
+            block.height,
+            payloads.len() - next
+        )));
+    }
+    Ok(())
 }
 
 /// Project in place: discarded pools need no second record/object graph.
@@ -219,6 +264,9 @@ pub(crate) fn project_block(
         }
         if !pools.ironwood_opaque_payloads || nullifiers {
             tx.ironwood_opaque_payloads.clear();
+        }
+        if nullifiers || (!pools.ironwood && !pools.ironwood_opaque_payloads) {
+            tx.ironwood_bundle_variant = 0;
         }
         if nullifiers {
             for action in tx.actions.iter_mut().chain(&mut tx.ironwood_actions) {
@@ -284,20 +332,62 @@ fn compact_mempool_tx_bytes<B: AsRef<[u8]>>(
             let compact_tx = compact_tx.get_or_insert_with(|| proto::CompactTx {
                 txid: txid.0.to_vec(),
                 fee: parsed.fee,
+                ironwood_bundle_variant: parsed.ironwood_bundle_variant,
                 ..Default::default()
             });
-            compact_tx.ironwood_opaque_payloads = payloads.to_vec_of_bytes();
+            compact_tx.ironwood_opaque_payloads =
+                payloads.try_to_vec_of_bytes().map_err(|error| {
+                    Status::internal(format!("mempool tx {txid} has invalid opaque payload: {error}"))
+                })?;
+            compact_tx.ironwood_bundle_variant = parsed.ironwood_bundle_variant;
         }
         if pools.needs_transparent() {
-            let transaction = transaction::Transaction::zcash_deserialize(bytes)
-                .map_err(|error| Status::internal(error.to_string()))?;
+            let parsed_transparent = parse_transaction_transparent(bytes)
+                .map_err(|error| Status::internal(format!("mempool tx {txid} transparent parse failed: {error}")))?;
             let (vin, vout) = if pools.transparent {
-                legacy_transparent_io(&transaction)
+                (
+                    parsed_transparent
+                        .vin
+                        .into_iter()
+                        .map(|input| proto::CompactTxIn {
+                            prevout_txid: input.prevout_txid.to_vec(),
+                            prevout_index: input.prevout_index,
+                        })
+                        .collect(),
+                    parsed_transparent
+                        .vout
+                        .into_iter()
+                        .map(|output| proto::TxOut {
+                            value: output.value,
+                            script_pub_key: output.script_pub_key,
+                        })
+                        .collect(),
+                )
             } else {
                 (Vec::new(), Vec::new())
             };
             let (pq_vin, pq_vout) = if pools.pq_transparent {
-                pq_transparent_io(&transaction)?
+                (
+                    parsed_transparent
+                        .pq_vin
+                        .into_iter()
+                        .map(|input| proto::CompactTxIn {
+                            prevout_txid: input.prevout_txid.to_vec(),
+                            prevout_index: input.prevout_index,
+                        })
+                        .collect(),
+                    parsed_transparent
+                        .pq_vout
+                        .into_iter()
+                        .map(|output| proto::CompactPqTxOut {
+                            value: output.value,
+                            format: u32::from(output.format),
+                            scheme: u32::from(output.scheme),
+                            commitment: output.commitment.to_vec(),
+                            index: output.index,
+                        })
+                        .collect(),
+                )
             } else {
                 (Vec::new(), Vec::new())
             };
@@ -387,6 +477,11 @@ fn convert_transaction(
         outputs,
         actions,
         ironwood_actions,
+        ironwood_bundle_variant: if pools.ironwood || pools.ironwood_opaque_payloads {
+            transaction.ironwood_bundle_variant
+        } else {
+            0
+        },
         ..Default::default()
     })
 }

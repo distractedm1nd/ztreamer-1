@@ -95,12 +95,14 @@ impl<'env> IndexWriter<'env> {
             blocks,
             end_tree_sizes,
             ironwood_payloads,
+            ironwood_payloads_complete,
         } = batch;
         let state = self.state();
+        let old_tip = state.durable_tip;
         let first = blocks.first().expect("builders never emit empty batches");
         let expected_height = state.next_height().ok_or(IndexError::Overflow)?;
         if first.height != expected_height
-            || state.durable_tip.is_some_and(|tip| first.previous_hash != tip.hash)
+            || old_tip.is_some_and(|tip| first.previous_hash != tip.hash)
         {
             return Err(IndexError::StaleBatch { batch_generation: base_generation });
         }
@@ -108,11 +110,20 @@ impl<'env> IndexWriter<'env> {
         self.start_timer();
         self.put_hashes(&blocks)?;
         let last = blocks.last().expect("the batch is non-empty");
-        self.set_tip(BlockId::new(last.height, last.hash), end_tree_sizes);
+        let last_height = last.height;
+        self.set_tip(BlockId::new(last_height, last.hash), end_tree_sizes);
         let mut blocks = blocks.into_iter().peekable();
         self.seal_ranges(seal_through, &mut blocks)?;
         self.put_mutable_blocks(blocks)?;
         self.put_ironwood_payloads(&ironwood_payloads)?;
+        if ironwood_payloads_complete {
+            let old_through = self.tables.metadata.get_ironwood_payloads_through(&self.txn)?;
+            if old_tip.is_none() || old_through == old_tip.map(|tip| tip.height) {
+                self.tables
+                    .metadata
+                    .put_ironwood_payloads_through(&mut self.txn, Some(last_height))?;
+            }
+        }
         self.commit()
     }
 
@@ -123,6 +134,7 @@ impl<'env> IndexWriter<'env> {
         ancestor: BlockId,
         records: Vec<CompactBlockRecord>,
         ironwood_payloads: &[IronwoodBlockPayloads],
+        ironwood_payloads_complete: bool,
         seal_through: Option<u32>,
     ) -> Result<IndexState, IndexError> {
         let state = self.state();
@@ -159,6 +171,15 @@ impl<'env> IndexWriter<'env> {
             records.last().map_or((ancestor, ancestor_record.end_tree_sizes), |record| {
                 (BlockId::new(record.height, record.hash), record.end_tree_sizes)
             });
+        let old_through = self.tables.metadata.get_ironwood_payloads_through(&self.txn)?;
+        let new_through = if ironwood_payloads_complete
+            && old_through.is_some_and(|through| through >= ancestor.height)
+        {
+            Some(tip.height)
+        } else {
+            old_through.map(|through| through.min(ancestor.height))
+        };
+        self.tables.metadata.put_ironwood_payloads_through(&mut self.txn, new_through)?;
         self.set_tip(tip, tree_sizes);
         self.seal_ranges(seal_through, &mut Vec::new().into_iter().peekable())?;
         self.commit()
@@ -171,6 +192,7 @@ impl<'env> IndexWriter<'env> {
         common_ancestor: BlockId,
         replacement: Vec<CompactBlockRecord>,
         ironwood_payloads: &[IronwoodBlockPayloads],
+        ironwood_payloads_complete: bool,
         seal_through: Option<u32>,
     ) -> Result<IndexState, IndexError> {
         let old_tip = self.state().durable_tip.ok_or(IndexError::Metadata)?;
@@ -205,6 +227,15 @@ impl<'env> IndexWriter<'env> {
         canonical.iter().try_for_each(|record| self.put_block(record))?;
         self.put_ironwood_payloads(ironwood_payloads)?;
         let tip = canonical.last().unwrap_or(&common);
+        let old_through = self.tables.metadata.get_ironwood_payloads_through(&self.txn)?;
+        let new_through = if ironwood_payloads_complete
+            && old_through.is_some_and(|through| through >= common_ancestor.height)
+        {
+            Some(tip.height)
+        } else {
+            old_through.map(|through| through.min(common_ancestor.height))
+        };
+        self.tables.metadata.put_ironwood_payloads_through(&mut self.txn, new_through)?;
         self.set_tip(BlockId::new(tip.height, tip.hash), tip.end_tree_sizes);
         self.seal_ranges(seal_through, &mut Vec::new().into_iter().peekable())?;
         self.commit()

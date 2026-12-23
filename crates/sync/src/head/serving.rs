@@ -22,6 +22,8 @@ pub struct ServingSnapshot {
     /// Uncompressed `(4, 2)` Ironwood opaque payloads for blocks in `volatile_head`, sorted by
     /// height. Empty when no volatile block carries `(4, 2)` payloads.
     pub volatile_ironwood_payloads: Arc<[IronwoodBlockPayloads]>,
+    /// `true` iff every block in `volatile_head` came from a payload-complete parser.
+    pub volatile_ironwood_payloads_complete: bool,
     pub ready: bool,
     pub tip_fresh: bool,
     pub last_source_success: Option<Instant>,
@@ -37,6 +39,7 @@ impl From<IndexState> for ServingSnapshot {
             visible_tip: state.durable_tip(),
             volatile_head: Arc::default(),
             volatile_ironwood_payloads: Arc::default(),
+            volatile_ironwood_payloads_complete: true,
             ready: true,
             tip_fresh: false,
             last_source_success: None,
@@ -83,6 +86,7 @@ impl ServingSnapshot {
         state: IndexState,
         volatile_head: Vec<CompactBlockRecord>,
         volatile_ironwood_payloads: Vec<IronwoodBlockPayloads>,
+        volatile_ironwood_payloads_complete: bool,
         deep_reorg_epoch: u64,
     ) -> Result<Self, SnapshotError> {
         let mut expected_height = state.durable_tip().map_or(0, |tip| tip.height.saturating_add(1));
@@ -107,6 +111,7 @@ impl ServingSnapshot {
             visible_tip,
             volatile_head: volatile_head.into(),
             volatile_ironwood_payloads: volatile_ironwood_payloads.into(),
+            volatile_ironwood_payloads_complete,
             ready: true,
             tip_fresh: true,
             last_source_success: Some(Instant::now()),

@@ -30,9 +30,11 @@ enum PoolType {
     // scan.
     PQ_TRANSPARENT = 5;
     // Selects `CompactTx.ironwoodOpaquePayloads` only.
-    // If `LightdInfo.ironwoodOpaquePayloadSupport` is false, `GetBlockRange` and
-    // `GetMempoolTx` MUST return `UNIMPLEMENTED`. Ignored by
-    // `GetBlockRangeNullifiers`. Clients MUST check `ironwoodOpaquePayloadSupport`.
+    // If `LightdInfo.ironwoodOpaquePayloadSupport` is false (or payload coverage
+    // is incomplete for served heights), `GetBlockRange` and `GetMempoolTx`
+    // MUST return `UNIMPLEMENTED`. Ignored by `GetBlockRangeNullifiers`.
+    // Clients MUST check `LightdInfo.ironwoodOpaquePayloadSupport` and verify
+    // `CompactBlock.ironwoodOpaquePayloadsIncluded` on every returned range block.
     IRONWOOD_OPAQUE_PAYLOADS = 6;
 }
 
@@ -145,8 +147,8 @@ message LightdInfo {
     // Clients MUST verify `pqCompactSupport` is true before trusting a
     // `PoolType.PQ_TRANSPARENT` scan as covering a block range.
     bool pqCompactSupport = 20;
-    // True when `GetBlockRange` and `GetMempoolTx` can populate
-    // `CompactTx.ironwoodOpaquePayloads` for v7 Ironwood variant-2 transactions.
+    // True iff compact RPCs have verified complete payload coverage and populate
+    // `CompactTx.ironwoodOpaquePayloads` and `CompactBlock.ironwoodOpaquePayloadsIncluded`.
     bool ironwoodOpaquePayloadSupport = 21;
 }
 

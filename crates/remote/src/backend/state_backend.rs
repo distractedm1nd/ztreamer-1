@@ -65,6 +65,27 @@ impl StateBackend for RemoteBackend {
         Ok(Some(Arc::new(block).into()))
     }
 
+    async fn raw_block(&self, hash: block::Hash) -> Result<Option<Vec<u8>>, BackendError> {
+        let hex = match self.node.get_block_hex(HashOrHeight::Hash(hash)).await {
+            Ok(hex) => hex,
+            Err(error) if error.is_block_not_found() => return Ok(None),
+            Err(error) => return Err(NodeCallError(error).into()),
+        };
+        let bytes = crate::methods::decode_hex(&hex).map_err(|error| {
+            BackendError::Unexpected(format!("remote zakura sent bad block hex: {error}"))
+        })?;
+        let header = ztreamer_chain::parser::parse_block_header(&bytes).map_err(|error| {
+            BackendError::Unexpected(format!("remote zakura sent a bad block header: {error}"))
+        })?;
+        if header.hash != hash {
+            return Err(BackendError::Unexpected(format!(
+                "remote zakura sent block {} for {hash}",
+                header.hash
+            )));
+        }
+        Ok(Some(bytes))
+    }
+
     async fn block_at_height(
         &self,
         height: block::Height,

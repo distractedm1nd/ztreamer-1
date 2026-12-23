@@ -686,6 +686,7 @@ async fn projected_encoded_range_streams_dense_to_sparse_and_single_block_tail()
         sapling_outputs: Vec::new(),
         orchard_actions: vec![action; 60],
         ironwood_actions: Vec::new(),
+        ironwood_bundle_variant: 0,
     }];
     let records: Vec<CompactBlockRecord> = (0..=192)
         .map(|height| {
@@ -1484,6 +1485,7 @@ async fn encoded_range_upgrades_pre_ironwood_sapling_orchard_and_filters_post_ir
                     }],
                     orchard_actions: vec![make_action(height as u8 + 10)],
                     ironwood_actions: Vec::new(),
+                    ironwood_bundle_variant: 0,
                 }],
                 _ => vec![
                     CompactTransaction {
@@ -1494,6 +1496,7 @@ async fn encoded_range_upgrades_pre_ironwood_sapling_orchard_and_filters_post_ir
                         sapling_outputs: Vec::new(),
                         orchard_actions: vec![make_action(height as u8 + 20)],
                         ironwood_actions: vec![make_action(height as u8 + 30)],
+                        ironwood_bundle_variant: 0,
                     },
                     CompactTransaction {
                         index: 2,
@@ -1503,6 +1506,7 @@ async fn encoded_range_upgrades_pre_ironwood_sapling_orchard_and_filters_post_ir
                         sapling_outputs: Vec::new(),
                         orchard_actions: Vec::new(),
                         ironwood_actions: vec![make_action(height as u8 + 40)],
+                        ironwood_bundle_variant: 0,
                     },
                 ],
             };
@@ -1626,6 +1630,7 @@ async fn encoded_range_frames_bounds_per_poll_buffering_on_dense_blocks() {
             .collect(),
         orchard_actions: Vec::new(),
         ironwood_actions: Vec::new(),
+        ironwood_bundle_variant: 0,
     };
     let records: Vec<_> =
         (0..10).map(|h| ztreamer_chain::test_utils::record(h, vec![dense_tx(h)])).collect();
@@ -1731,6 +1736,7 @@ async fn ironwood_opaque_payloads_opt_in_durable_volatile_and_unary_omission() {
         sapling_outputs: Vec::new(),
         orchard_actions: Vec::new(),
         ironwood_actions: vec![action(seed), action(seed + 10)],
+        ironwood_bundle_variant: 2,
     };
 
     // Populate blocks 0..=2 durably (block 1 carries fixed 1,600 B payloads) and block 3
@@ -1826,8 +1832,99 @@ async fn ironwood_opaque_payloads_opt_in_durable_volatile_and_unary_omission() {
         got.push(item.unwrap());
     }
     assert_eq!(got.len(), 4);
+    assert!(got.iter().all(|block| block.ironwood_opaque_payloads_included));
     assert!(got[0].vtx.is_empty());
     assert_eq!(got[1].vtx[0].ironwood_opaque_payloads, vec![d0, d1]);
+    assert_eq!(got[1].vtx[0].ironwood_bundle_variant, 2);
     assert!(got[2].vtx.is_empty());
     assert_eq!(got[3].vtx[0].ironwood_opaque_payloads, vec![v0, v1]);
+    assert_eq!(got[3].vtx[0].ironwood_bundle_variant, 2);
+
+    // Unary GetBlock and default GetBlockRange leave ironwood_opaque_payloads_included false.
+    assert!(!unary.ironwood_opaque_payloads_included);
+    let mut default_stream = enabled.range(range(0, 3), false).await.unwrap();
+    while let Some(block) = default_stream.next().await {
+        assert!(!block.unwrap().ironwood_opaque_payloads_included);
+    }
+}
+
+#[tokio::test]
+async fn installed_sealed_range_disables_ironwood_payload_support() {
+    use ztreamer_chain::{codec::encode_range, test_utils::record};
+    use ztreamer_index::index::range_meta::{RangeMeta, VerifyState};
+    use ztreamer_snapshot::manifest_entry::ManifestEntry;
+
+    let ctx = EphemeralService::empty().await;
+    let enabled = ctx.service.clone().with_ironwood_payload_support(true);
+    let records: Vec<_> = (0..ztreamer_chain::codec::RANGE_SIZE)
+        .map(|height| record(height, Vec::new()))
+        .collect();
+    let blob = encode_range(&records).unwrap();
+    let meta = RangeMeta {
+        entry: ManifestEntry::from_records_and_blob(&records, &blob),
+        state: VerifyState::Unverified,
+        verified_by: None,
+        verified_at: None,
+        attested: None,
+        sampled_heights: Vec::new(),
+    };
+    let state = ctx.index.install_sealed_range(0, &blob, &meta).unwrap();
+    ctx.follower.publish_head_with_payloads(state, Vec::new(), Vec::new()).unwrap();
+
+    // Even with the CLI flag enabled, missing durable payload coverage forces capability false.
+    assert!(!enabled.lightd_info().ironwood_opaque_payload_support);
+    let mut req = range(0, 10);
+    req.pool_types = vec![
+        proto::PoolType::Ironwood as i32,
+        proto::PoolType::IronwoodOpaquePayloads as i32,
+    ];
+    let err = match enabled.range(req, false).await {
+        Ok(_) => panic!("expected UNIMPLEMENTED"),
+        Err(err) => err,
+    };
+    assert_eq!(err.code(), tonic::Code::Unimplemented);
+}
+
+#[tokio::test]
+async fn missing_variant_2_payload_row_fails_range_stream() {
+    use ztreamer_chain::{
+        test_utils::parsed,
+        types::{CompactShieldedAction, CompactTransaction},
+    };
+
+    let ctx = EphemeralService::empty().await;
+    let enabled = ctx.service.clone().with_ironwood_payload_support(true);
+    let action = CompactShieldedAction {
+        nullifier: [1; 32],
+        commitment: [2; 32],
+        ephemeral_key: [3; 32],
+        ephemeral_key_shifted: None,
+        ciphertext: [4; 52],
+    };
+    let tx = CompactTransaction {
+        index: 1,
+        txid: zakura_chain::transaction::Hash([9; 32]),
+        fee: 0,
+        sapling_spends: Vec::new(),
+        sapling_outputs: Vec::new(),
+        orchard_actions: Vec::new(),
+        ironwood_actions: vec![action],
+        ironwood_bundle_variant: 2,
+    };
+    let b0 = parsed(ztreamer_chain::test_utils::record(0, vec![tx]));
+    // Intentionally leave `b0.ironwood_payloads` empty while claiming complete coverage.
+    let mut builder = ztreamer_index::ingest::OrderedBuilder::new(ctx.state, 1_000_000).unwrap();
+    builder.push(b0).unwrap();
+    let batch = builder.build_batch(Some(0), None, 1_000_000).unwrap().unwrap();
+    let state = ctx.index.write(batch).unwrap();
+    ctx.follower.publish_head_with_payloads(state, Vec::new(), Vec::new()).unwrap();
+
+    let mut req = range(0, 0);
+    req.pool_types = vec![
+        proto::PoolType::Ironwood as i32,
+        proto::PoolType::IronwoodOpaquePayloads as i32,
+    ];
+    let mut stream = enabled.range(req, false).await.unwrap();
+    let err = stream.next().await.unwrap().unwrap_err();
+    assert_eq!(err.code(), tonic::Code::Internal);
 }

@@ -637,6 +637,7 @@ fn reference(transaction: &Transaction, index: u64) -> CompactTransaction {
         sapling_outputs,
         orchard_actions: transaction.orchard_actions().map(action).collect(),
         ironwood_actions: transaction.ironwood_actions().map(action).collect(),
+        ironwood_bundle_variant: 0,
     }
 }
 
@@ -703,7 +704,12 @@ fn single_pass_raw_and_zakura_parsers_match_reference_across_versions() {
         );
 
         let direct = parse_zakura_block(&decoded, height).unwrap();
-        assert_eq!(direct, expected_parsed, "{name}: parse_zakura_block mismatch");
+        assert!(!direct.ironwood_payloads_complete, "{name}: zakura parse must not claim payload completeness");
+        assert_eq!(
+            ParsedCompactBlock { ironwood_payloads_complete: true, ..direct },
+            expected_parsed,
+            "{name}: parse_zakura_block mismatch"
+        );
     }
 }
 
@@ -751,7 +757,13 @@ fn all_zakura_vector_blocks_match_reference_parsers() {
         assert_eq!(single_pass.transaction_count, decoded.transactions.len());
 
         let direct = parse_zakura_block(&decoded, height.0).unwrap();
-        assert_eq!(direct, expected_parsed, "height {}: zakura parse mismatch", height.0);
+        assert!(!direct.ironwood_payloads_complete, "height {}: zakura parse must not claim payload completeness", height.0);
+        assert_eq!(
+            ParsedCompactBlock { ironwood_payloads_complete: true, ..direct },
+            expected_parsed,
+            "height {}: zakura parse mismatch",
+            height.0
+        );
     }
 
     assert!(tested_blocks > 50, "expected full zakura vector corpus, got {tested_blocks}");
@@ -1409,11 +1421,15 @@ fn v7_ironwood_delivery_parses_payloads_and_enforces_bounds() {
     let tx = build_v7_ironwood_delivery_tx(2, &raw, &[], false);
     let (compact, payloads) = parse_transaction_with_payloads(&tx, dummy_txid, 3).unwrap();
     assert_eq!(compact.ironwood_actions.len(), 2);
+    assert_eq!(compact.ironwood_bundle_variant, 2);
     let payloads = payloads.unwrap();
     assert_eq!(payloads.tx_index, 3);
     assert_eq!(payloads.action_count, 2);
     assert_eq!(payloads.payload_len, fixed as u16);
-    assert_eq!(payloads.to_vec_of_bytes(), vec![vec![0xaa; fixed], vec![0xbb; fixed]]);
+    assert_eq!(
+        payloads.try_to_vec_of_bytes().unwrap(),
+        vec![vec![0xaa; fixed], vec![0xbb; fixed]]
+    );
     let encoded = crate::codec::encode_ironwood_payloads(std::slice::from_ref(&payloads)).unwrap();
     assert_eq!(crate::codec::decode_ironwood_payloads(&encoded).unwrap(), vec![payloads]);
     assert!(validate_and_hash_transaction(&tx).is_ok());
@@ -1452,12 +1468,119 @@ fn v7_ironwood_delivery_parses_payloads_and_enforces_bounds() {
         Err(TransactionParseError::TrailingBytes { .. })
     ));
 
-    // Coinbase with (4, 2) is rejected.
+    // Consensus-valid ordinary coinbase with (4, 2) parses and hashes without stalling.
     let coinbase_tx = build_v7_ironwood_delivery_tx(1, &vec![0xaa; fixed], &[], true);
-    assert!(matches!(
-        parse_transaction_with_payloads(&coinbase_tx, dummy_txid, 0),
-        Err(TransactionParseError::InvalidV7Bundle { .. })
-    ));
+    let (cb_compact, cb_payloads) =
+        parse_transaction_with_payloads(&coinbase_tx, dummy_txid, 0).unwrap();
+    assert_eq!(cb_compact.ironwood_bundle_variant, 2);
+    assert_eq!(cb_compact.ironwood_actions.len(), 1);
+    assert_eq!(cb_payloads.unwrap().action_count, 1);
+    assert!(validate_and_hash_transaction(&coinbase_tx).is_ok());
+
+    // Raw transparent parser handles v7 transactions carrying (4, 2) Ironwood payloads.
+    let transparent_io = parse_transaction_transparent(&tx).unwrap();
+    assert!(transparent_io.is_empty());
+}
+
+#[test]
+fn v7_raw_transparent_parser_handles_legacy_and_pq_alongside_ironwood_variant_2() {
+    use super::v7::{
+        BUNDLE_TYPE_FEE, BUNDLE_TYPE_IRONWOOD, BUNDLE_TYPE_TRANSPARENT, BUNDLE_VARIANT_0,
+        BUNDLE_VARIANT_2,
+    };
+
+    let fixed = crate::types::IRONWOOD_OPAQUE_PAYLOAD_BYTES;
+    let mut tx = Vec::new();
+    tx.extend_from_slice(&(7u32 | (1 << 31)).to_le_bytes());
+    tx.extend_from_slice(&V7_GROUP_ID.to_le_bytes());
+    tx.extend_from_slice(&reader::NU9_BRANCH_ID.to_le_bytes());
+    tx.extend_from_slice(&0u32.to_le_bytes()); // expiry
+
+    // Deltas: transparent (0,0), ironwood (4,2), fee (5,0).
+    push_compact_size(&mut tx, 3);
+    push_compact_size(&mut tx, BUNDLE_TYPE_TRANSPARENT as usize);
+    push_compact_size(&mut tx, BUNDLE_VARIANT_0 as usize);
+    tx.extend_from_slice(&1000i64.to_le_bytes());
+    push_compact_size(&mut tx, BUNDLE_TYPE_IRONWOOD as usize);
+    push_compact_size(&mut tx, BUNDLE_VARIANT_2 as usize);
+    tx.extend_from_slice(&(-500i64).to_le_bytes());
+    push_compact_size(&mut tx, BUNDLE_TYPE_FEE as usize);
+    push_compact_size(&mut tx, BUNDLE_VARIANT_0 as usize);
+    tx.extend_from_slice(&(-500i64).to_le_bytes());
+
+    // Build transparent effecting bundle (0,0): 1 legacy input (40 B, no scriptSig),
+    // 1 legacy output, 1 PQ input, 1 PQ output, lock_time.
+    let mut t_eff = Vec::new();
+    push_compact_size(&mut t_eff, 1);
+    t_eff.extend_from_slice(&[0x11; 32]);
+    t_eff.extend_from_slice(&2u32.to_le_bytes());
+    t_eff.extend_from_slice(&0xffff_ffffu32.to_le_bytes());
+    push_compact_size(&mut t_eff, 1);
+    t_eff.extend_from_slice(&700u64.to_le_bytes());
+    push_compact_size(&mut t_eff, 2);
+    t_eff.extend_from_slice(&[0x51, 0x00]);
+    push_compact_size(&mut t_eff, 1);
+    t_eff.extend_from_slice(&[0x22; 32]);
+    t_eff.extend_from_slice(&3u32.to_le_bytes());
+    t_eff.extend_from_slice(&0xffff_ffffu32.to_le_bytes());
+    push_compact_size(&mut t_eff, 1);
+    t_eff.extend_from_slice(&300i64.to_le_bytes());
+    t_eff.push(0); // format
+    t_eff.push(1); // scheme
+    t_eff.extend_from_slice(&[0x33; 32]); // commitment
+    t_eff.extend_from_slice(&0u32.to_le_bytes()); // lock_time
+
+    // Build Ironwood (4,2) effecting bundle: 1 action + flags + 1,600 B payload.
+    let mut iw_eff = Vec::new();
+    push_compact_size(&mut iw_eff, 1);
+    iw_eff.extend_from_slice(&[0x44; ORCHARD_ACTION_BYTES]);
+    iw_eff.push(0x07); // flags
+    iw_eff.extend_from_slice(&vec![0xab; fixed]);
+
+    // Effects map: (0,0), (4,2).
+    push_compact_size(&mut tx, 2);
+    push_compact_size(&mut tx, BUNDLE_TYPE_TRANSPARENT as usize);
+    push_compact_size(&mut tx, BUNDLE_VARIANT_0 as usize);
+    push_compact_size(&mut tx, t_eff.len());
+    tx.extend_from_slice(&t_eff);
+    push_compact_size(&mut tx, BUNDLE_TYPE_IRONWOOD as usize);
+    push_compact_size(&mut tx, BUNDLE_VARIANT_2 as usize);
+    push_compact_size(&mut tx, iw_eff.len());
+    tx.extend_from_slice(&iw_eff);
+
+    // Auths map: minimal matching entries for (0,0) and (4,2).
+    let mut iw_auth = Vec::new();
+    iw_auth.extend_from_slice(&[0u8; 32]); // anchor
+    push_compact_size(&mut iw_auth, 0); // proof
+    push_compact_size(&mut iw_auth, 1); // sighashInfo
+    iw_auth.push(0x01);
+    iw_auth.extend_from_slice(&[0u8; 64]); // spend auth sig
+    push_compact_size(&mut iw_auth, 1); // binding sighashInfo
+    iw_auth.push(0x01);
+    iw_auth.extend_from_slice(&[0u8; 64]); // binding sig
+
+    push_compact_size(&mut tx, 2);
+    push_compact_size(&mut tx, BUNDLE_TYPE_TRANSPARENT as usize);
+    push_compact_size(&mut tx, BUNDLE_VARIANT_0 as usize);
+    push_compact_size(&mut tx, 0);
+    push_compact_size(&mut tx, BUNDLE_TYPE_IRONWOOD as usize);
+    push_compact_size(&mut tx, BUNDLE_VARIANT_2 as usize);
+    push_compact_size(&mut tx, iw_auth.len());
+    tx.extend_from_slice(&iw_auth);
+
+    let io = parse_transaction_transparent(&tx).unwrap();
+    assert_eq!(io.fee, 500);
+    assert_eq!(io.vin.len(), 1);
+    assert_eq!(io.vin[0].prevout_txid, [0x11; 32]);
+    assert_eq!(io.vin[0].prevout_index, 2);
+    assert_eq!(io.vout.len(), 1);
+    assert_eq!(io.vout[0].value, 700);
+    assert_eq!(io.pq_vin.len(), 1);
+    assert_eq!(io.pq_vin[0].prevout_txid, [0x22; 32]);
+    assert_eq!(io.pq_vin[0].prevout_index, 3);
+    assert_eq!(io.pq_vout.len(), 1);
+    assert_eq!(io.pq_vout[0].value, 300);
+    assert_eq!(io.pq_vout[0].index, 1); // legacy_outputs (1) + 0
 }
 
 #[test]

@@ -67,6 +67,10 @@ impl<'a> Reader<'a> {
         Ok(u32::from_le_bytes(self.array()?))
     }
 
+    pub(crate) fn u64(&mut self) -> Result<u64, TransactionParseError> {
+        Ok(u64::from_le_bytes(self.array()?))
+    }
+
     pub(crate) fn i64(&mut self) -> Result<i64, TransactionParseError> {
         Ok(i64::from_le_bytes(self.array()?))
     }
@@ -172,6 +176,31 @@ impl<'a> Reader<'a> {
             self.skip(8)?;
             let script = self.compact_size(MAX_TRANSACTION_BYTES)?;
             self.skip(script)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn parse_transparent_bundle(
+        &mut self,
+        io: &mut crate::types::ParsedTransparentIo,
+    ) -> Result<(), TransactionParseError> {
+        let inputs = self.count()?;
+        for _ in 0..inputs {
+            let prevout_txid: Digest = self.array()?;
+            let prevout_index = self.u32()?;
+            let script = self.compact_size(MAX_TRANSACTION_BYTES)?;
+            self.skip(script)?;
+            self.skip(4)?;
+            if prevout_txid != [0u8; 32] || prevout_index != u32::MAX {
+                io.vin.push(crate::types::CompactTransparentIn { prevout_txid, prevout_index });
+            }
+        }
+        let outputs = self.count()?;
+        for _ in 0..outputs {
+            let value = self.u64()?;
+            let script_len = self.compact_size(MAX_TRANSACTION_BYTES)?;
+            let script_pub_key = self.take(script_len)?.to_vec();
+            io.vout.push(crate::types::CompactLegacyTxOut { value, script_pub_key });
         }
         Ok(())
     }

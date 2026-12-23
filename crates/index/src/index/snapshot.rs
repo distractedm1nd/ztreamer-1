@@ -80,6 +80,12 @@ impl<'index> IndexSnapshot<'index> {
         self.tables.ironwood_payloads.get(&self.txn, height)
     }
 
+    /// The last height through which `ironwood_payloads` coverage is verified complete, or
+    /// `None` if coverage is unset (for example after snapshot import or embedded sync).
+    pub fn ironwood_payloads_through(&self) -> Result<Option<u32>, IndexError> {
+        self.tables.metadata.get_ironwood_payloads_through(&self.txn)
+    }
+
     /// Resolves and reads one canonical block hash.
     pub fn block_by_hash<T: StoredBlock>(
         &self,
@@ -316,10 +322,12 @@ impl<'index> IndexSnapshot<'index> {
         } = self.tables;
         let state = self.state;
         let trees_through = self.trees_through()?;
+        let payloads_through = self.ironwood_payloads_through()?;
         let Some(tip) = state.durable_tip else {
             if self.tables.has_blocks(txn)?
                 || !range_meta.starts(txn)?.is_empty()
                 || trees_through.is_some()
+                || payloads_through.is_some()
                 || !tree_nodes.is_empty(txn)?
                 || !tree_lows.is_empty(txn)?
             {
@@ -327,7 +335,9 @@ impl<'index> IndexSnapshot<'index> {
             }
             return Ok(());
         };
-        if trees_through.is_some_and(|through| through > tip.height) {
+        if trees_through.is_some_and(|through| through > tip.height)
+            || payloads_through.is_some_and(|through| through > tip.height)
+        {
             return Err(IndexError::Metadata);
         }
         for start in range_meta.starts(txn)? {

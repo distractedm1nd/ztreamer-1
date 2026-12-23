@@ -465,7 +465,13 @@ impl Index {
         records: Vec<CompactBlockRecord>,
         seal_through: Option<u32>,
     ) -> Result<IndexState, IndexError> {
-        self.replace_mutable_suffix_with_payloads(base_generation, ancestor, records, &[], seal_through)
+        IndexWriter::start(&self.env, self.tables, base_generation)?.replace_mutable_suffix(
+            ancestor,
+            records,
+            &[],
+            false,
+            seal_through,
+        )
     }
 
     /// Atomically replaces every mutable block after `ancestor`, updating `ironwood_payloads`
@@ -476,12 +482,14 @@ impl Index {
         ancestor: BlockId,
         records: Vec<CompactBlockRecord>,
         ironwood_payloads: &[IronwoodBlockPayloads],
+        ironwood_payloads_complete: bool,
         seal_through: Option<u32>,
     ) -> Result<IndexState, IndexError> {
         IndexWriter::start(&self.env, self.tables, base_generation)?.replace_mutable_suffix(
             ancestor,
             records,
             ironwood_payloads,
+            ironwood_payloads_complete,
             seal_through,
         )
     }
@@ -494,11 +502,11 @@ impl Index {
         replacement: Vec<CompactBlockRecord>,
         seal_through: Option<u32>,
     ) -> Result<IndexState, IndexError> {
-        self.replace_deep_suffix_with_payloads(
-            base_generation,
+        IndexWriter::start(&self.env, self.tables, base_generation)?.replace_deep_suffix(
             common_ancestor,
             replacement,
             &[],
+            false,
             seal_through,
         )
     }
@@ -511,12 +519,14 @@ impl Index {
         common_ancestor: BlockId,
         replacement: Vec<CompactBlockRecord>,
         ironwood_payloads: &[IronwoodBlockPayloads],
+        ironwood_payloads_complete: bool,
         seal_through: Option<u32>,
     ) -> Result<IndexState, IndexError> {
         IndexWriter::start(&self.env, self.tables, base_generation)?.replace_deep_suffix(
             common_ancestor,
             replacement,
             ironwood_payloads,
+            ironwood_payloads_complete,
             seal_through,
         )
     }

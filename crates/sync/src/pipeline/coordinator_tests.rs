@@ -135,6 +135,7 @@ fn prepared(height: u32) -> ParsedCompactBlock {
             ],
             orchard_actions: vec![action; count as usize],
             ironwood_actions: vec![action; count as usize],
+            ironwood_bundle_variant: 0,
         }]
     };
     ParsedCompactBlock {
@@ -147,6 +148,7 @@ fn prepared(height: u32) -> ParsedCompactBlock {
         orchard_additions: count,
         ironwood_additions: count,
         ironwood_payloads: Vec::new(),
+        ironwood_payloads_complete: true,
     }
 }
 

@@ -92,12 +92,6 @@ pub(crate) fn parse_v7_bundles(
                     parse_v7_orchard_effects(entry.payload, entry.offset, entry.payload_offset)?;
             }
             (BUNDLE_TYPE_IRONWOOD, BUNDLE_VARIANT_2) => {
-                if is_coinbase {
-                    return Err(TransactionParseError::InvalidV7Bundle {
-                        offset: entry.offset,
-                        reason: "a coinbase transaction cannot contain Ironwood delivery variant 2",
-                    });
-                }
                 require_auth(&auths, entry.bundle, entry.offset)?;
                 let (actions, payloads) = parse_v7_ironwood_delivery_effects(
                     compact.index,
@@ -106,6 +100,7 @@ pub(crate) fn parse_v7_bundles(
                     entry.payload_offset,
                 )?;
                 compact.ironwood_actions = actions;
+                compact.ironwood_bundle_variant = BUNDLE_VARIANT_2;
                 ironwood_payloads = Some(payloads);
             }
             (BUNDLE_TYPE_IRONWOOD, 3) => {
@@ -319,6 +314,102 @@ fn parse_v7_orchard_effects(
     sub.skip(1)?;
     sub.finish()?;
     Ok(actions)
+}
+
+/// Extracts legacy and post-quantum transparent inputs and outputs from a v7 transaction's
+/// three ZIP 248 bundle maps, skipping `(4, 2)` Ironwood opaque-payload bundles cleanly.
+pub(crate) fn parse_v7_transparent(
+    reader: &mut Reader<'_>,
+) -> Result<crate::types::ParsedTransparentIo, TransactionParseError> {
+    let (deltas, fee_delta) = read_delta_map(reader)?;
+    let effects = read_bundle_map(reader)?;
+    let auths = read_bundle_map(reader)?;
+
+    check_variant_consistency(&deltas, &effects, &auths)?;
+    check_auth_requires_effect(&effects, &auths)?;
+
+    let is_coinbase = effects.binary_search_by_key(&BUNDLE_TYPE_COINBASE, |e| e.bundle.0).is_ok();
+    let mut io = crate::types::ParsedTransparentIo {
+        fee: fee_delta.map_or(0, |delta| v7_compact_fee(delta, is_coinbase)),
+        ..Default::default()
+    };
+
+    if let Some(entry) =
+        effects.iter().find(|entry| entry.bundle == (BUNDLE_TYPE_TRANSPARENT, BUNDLE_VARIANT_0))
+    {
+        parse_v7_transparent_effects(entry.payload, entry.payload_offset, &mut io)?;
+    }
+
+    Ok(io)
+}
+
+fn parse_v7_transparent_effects(
+    payload: &[u8],
+    payload_offset: usize,
+    io: &mut crate::types::ParsedTransparentIo,
+) -> Result<(), TransactionParseError> {
+    let mut sub = Reader::with_base(payload, payload_offset);
+    let legacy_inputs = sub.count()?;
+    // In ZIP 248 v7 effecting bundle `(0, 0)`, legacy inputs have no `scriptSig` (scripts live
+    // in `mAuthBundles`), so each input is exact 40 bytes: outpoint (36) + sequence (4).
+    for _ in 0..legacy_inputs {
+        let prevout_txid: Digest = sub.array()?;
+        let prevout_index = sub.u32()?;
+        sub.skip(4)?; // sequence
+        if prevout_txid != [0u8; 32] || prevout_index != u32::MAX {
+            io.vin.push(crate::types::CompactTransparentIn { prevout_txid, prevout_index });
+        }
+    }
+
+    let legacy_outputs = sub.count()?;
+    for _ in 0..legacy_outputs {
+        let value = sub.u64()?;
+        let script_len = sub.compact_size(MAX_TRANSACTION_BYTES)?;
+        let script_pub_key = sub.take(script_len)?.to_vec();
+        io.vout.push(crate::types::CompactLegacyTxOut { value, script_pub_key });
+    }
+
+    let pq_inputs = sub.count()?;
+    for _ in 0..pq_inputs {
+        let prevout_txid: Digest = sub.array()?;
+        let prevout_index = sub.u32()?;
+        sub.skip(4)?; // sequence
+        io.pq_vin.push(crate::types::CompactTransparentIn { prevout_txid, prevout_index });
+    }
+
+    let pq_outputs = sub.count()?;
+    for offset in 0..pq_outputs {
+        let val_offset = sub.offset();
+        let value_i64 = sub.i64()?;
+        super::reader::validate_value_balance(value_i64, val_offset)?;
+        if value_i64 < 0 {
+            return Err(TransactionParseError::InvalidV7Bundle {
+                offset: val_offset,
+                reason: "negative PQ output value",
+            });
+        }
+        let value = value_i64 as u64;
+        let format = sub.array::<1>()?[0];
+        let scheme = sub.array::<1>()?[0];
+        let commitment: Digest = sub.array()?;
+        let index = legacy_outputs
+            .checked_add(offset)
+            .and_then(|idx| u32::try_from(idx).ok())
+            .ok_or(TransactionParseError::LengthLimit { offset: val_offset })?;
+        io.pq_vout.push(crate::types::CompactPqTxOutRaw {
+            value,
+            format,
+            scheme,
+            commitment,
+            index,
+        });
+    }
+
+    if legacy_inputs > 0 || pq_inputs > 0 {
+        sub.skip(4)?; // lock_time
+    }
+    sub.finish()?;
+    Ok(())
 }
 
 fn parse_v7_ironwood_delivery_effects(

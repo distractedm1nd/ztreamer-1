@@ -8,7 +8,7 @@ use zakura_chain::{
     transaction,
 };
 
-use crate::codec::{CompactBlockRecord, TreeSizes};
+use crate::codec::{CodecError, CompactBlockRecord, TreeSizes};
 
 /// A 32-byte digest: a commitment, a nullifier or a key.
 pub type Digest = [u8; 32];
@@ -37,14 +37,20 @@ pub struct IronwoodTxPayloads {
 }
 
 impl IronwoodTxPayloads {
-    /// Expands this compact representation into `action_count` fixed 1,600-byte per-action vectors.
-    pub fn to_vec_of_bytes(&self) -> Vec<Vec<u8>> {
+    /// Expands this compact representation into `action_count` fixed 1,600-byte per-action
+    /// vectors, validating that `payload_len == 1,600` and `raw_bytes.len() == action_count * 1,600`
+    /// without silent truncation.
+    pub fn try_to_vec_of_bytes(&self) -> Result<Vec<Vec<u8>>, CodecError> {
         let len = usize::from(self.payload_len);
-        let count = self.action_count as usize;
-        if len == 0 {
-            return Vec::new();
+        if len != IRONWOOD_OPAQUE_PAYLOAD_BYTES || self.action_count == 0 {
+            return Err(CodecError::InvalidRecord);
         }
-        self.raw_bytes.chunks_exact(len).take(count).map(<[u8]>::to_vec).collect()
+        let count = self.action_count as usize;
+        let expected_len = count.checked_mul(len).ok_or(CodecError::Length)?;
+        if self.raw_bytes.len() != expected_len {
+            return Err(CodecError::InvalidRecord);
+        }
+        Ok(self.raw_bytes.chunks_exact(len).map(<[u8]>::to_vec).collect())
     }
 }
 
@@ -178,6 +184,9 @@ pub struct CompactTransaction {
     pub sapling_outputs: Vec<CompactSaplingOutput>,
     pub orchard_actions: Vec<CompactShieldedAction>,
     pub ironwood_actions: Vec<CompactShieldedAction>,
+    /// ZIP 248 bundle variant of the transaction's Ironwood bundle (`2` for opaque-payload bundles,
+    /// `0` otherwise).
+    pub ironwood_bundle_variant: u32,
 }
 
 /// Converts a ZIP 248 v7 fee bundle delta (bundle type 5) into `CompactTx.fee`.
@@ -221,6 +230,9 @@ pub struct ParsedCompactBlock {
     /// Per-transaction opaque payloads for v7 `(4, 2)` Ironwood transactions in this block.
     /// Empty for pre-NU9 blocks and variant-0 Ironwood bundles.
     pub ironwood_payloads: Vec<IronwoodTxPayloads>,
+    /// `true` iff this block was parsed by a source that extracts all `(4, 2)` Ironwood opaque
+    /// payloads (`false` for decoded `zakura-chain 17.2.0` blocks).
+    pub ironwood_payloads_complete: bool,
 }
 
 impl ParsedCompactBlock {
@@ -246,6 +258,76 @@ impl ParsedCompactBlock {
             end_tree_sizes,
         })
     }
+}
+
+/// A compact legacy or post-quantum transparent transaction input.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CompactTransparentIn {
+    /// Protocol-order 32-byte previous transaction hash.
+    pub prevout_txid: Digest,
+    /// Previous output index.
+    pub prevout_index: u32,
+}
+
+/// A legacy transparent output extracted from raw transaction bytes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CompactLegacyTxOut {
+    /// Output value in zatoshis.
+    pub value: u64,
+    /// Raw locking script bytes.
+    pub script_pub_key: Vec<u8>,
+}
+
+/// A v7 post-quantum transparent output extracted from raw transaction bytes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CompactPqTxOutRaw {
+    /// Output value in zatoshis.
+    pub value: u64,
+    /// ZIP 273 format byte.
+    pub format: u8,
+    /// Signature scheme byte.
+    pub scheme: u8,
+    /// 32-byte script body commitment.
+    pub commitment: Digest,
+    /// Shared outpoint index (`legacy_output_count + j`).
+    pub index: u32,
+}
+
+/// Transparent inputs and outputs extracted from a raw transaction without `zakura-chain`'s
+/// Variant-0-only deserializer.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ParsedTransparentIo {
+    /// Non-coinbase legacy transparent inputs.
+    pub vin: Vec<CompactTransparentIn>,
+    /// Legacy transparent outputs.
+    pub vout: Vec<CompactLegacyTxOut>,
+    /// v7 PQ transparent inputs.
+    pub pq_vin: Vec<CompactTransparentIn>,
+    /// v7 PQ transparent outputs.
+    pub pq_vout: Vec<CompactPqTxOutRaw>,
+    /// Compact transaction fee for v7 non-coinbase transactions (`0` otherwise).
+    pub fee: u32,
+}
+
+impl ParsedTransparentIo {
+    /// Returns `true` when no legacy or PQ transparent inputs or outputs are present.
+    pub const fn is_empty(&self) -> bool {
+        self.vin.is_empty()
+            && self.vout.is_empty()
+            && self.pq_vin.is_empty()
+            && self.pq_vout.is_empty()
+    }
+}
+
+/// Transparent data for one transaction in a raw serialized block.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedTransparentTx {
+    /// Zero-based transaction index in the block.
+    pub index: u64,
+    /// Protocol-order txid (computed only when transparent data is non-empty).
+    pub txid: Option<transaction::Hash>,
+    /// Extracted transparent inputs, outputs, and v7 compact fee.
+    pub io: ParsedTransparentIo,
 }
 
 #[cfg(test)]

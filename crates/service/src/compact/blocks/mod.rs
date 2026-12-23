@@ -32,7 +32,7 @@ use super::{
     work_limit::{WorkClass, WorkPermit},
 };
 use crate::project::{
-    PoolSelection, TransparentOverlay, WireProjector, add_transparent_txs,
+    PoolSelection, TransparentOverlay, WireProjector, add_transparent_txs_from_raw,
     attach_ironwood_payloads, project_block,
 };
 
@@ -80,11 +80,16 @@ impl CompactService {
         let (record, full) = self.block_as::<ProtobufBlockRecord>(key, &permit).await?;
         let block = project_block(record.0, PoolSelection::ALL_SHIELDED, nullifiers);
         if !nullifiers && self.pq_compact_active_at(block.height as u32) {
-            let full = match full {
-                Some(full) => full,
-                None => full_block_for(self.backend.as_ref(), &block).await?,
+            let raw = match full {
+                Some(full) => {
+                    use zakura_chain::serialization::ZcashSerialize as _;
+                    full.view()
+                        .zcash_serialize_to_vec()
+                        .map_err(|error| Status::internal(format!("block serialization failed: {error}")))?
+                }
+                None => raw_block_for(self.backend.as_ref(), &block).await?,
             };
-            return overlay_transparent(block, full, TransparentOverlay::PQ_ONLY, permit).await;
+            return overlay_transparent_raw(block, raw, TransparentOverlay::PQ_ONLY, permit).await;
         }
         Ok(block)
     }
@@ -127,7 +132,7 @@ impl CompactService {
             &request.get_ref().pool_types,
             nullifiers,
             self.pq_compact_support,
-            self.ironwood_payload_support,
+            self.effective_ironwood_payload_support(&self.snapshot()),
         )?;
         let (start, end) = range_heights(request.get_ref())?;
         if self.range_needs_full_blocks(pools, start, end) || pools.ironwood_opaque_payloads {
@@ -154,7 +159,7 @@ impl CompactService {
             &request.pool_types,
             nullifiers,
             self.pq_compact_support,
-            self.ironwood_payload_support,
+            self.effective_ironwood_payload_support(&self.snapshot()),
         )?;
         let (start, end) = range_heights(&request)?;
         if self.range_needs_full_blocks(pools, start, end) || pools.ironwood_opaque_payloads {
@@ -186,7 +191,7 @@ impl CompactService {
             &request.pool_types,
             nullifiers,
             self.pq_compact_support,
-            self.ironwood_payload_support,
+            self.effective_ironwood_payload_support(&self.snapshot()),
         )?;
         let (start, end) = range_heights(&request)?;
         let (blocks, permit) = if pools.ironwood_opaque_payloads && !nullifiers {
@@ -219,8 +224,8 @@ impl CompactService {
                         if overlay.is_empty() {
                             return Ok(block);
                         }
-                        let full = full_block_for(backend.as_ref(), &block).await?;
-                        overlay_transparent(block, full, overlay, permit).await
+                        let raw = raw_block_for(backend.as_ref(), &block).await?;
+                        overlay_transparent_raw(block, raw, overlay, permit).await
                     }
                 })
                 // A failed fetch does not stop the next fetch. Stop the stream at its first
@@ -400,8 +405,16 @@ impl CompactService {
                     }
                     let (height, chunk_end, durable) = cursor.next_chunk()?;
                     let mut chunk = Vec::with_capacity(64);
+                    let mut status_failure: Option<Status> = None;
                     let result = if durable {
                         index.latest().and_then(|index_snapshot| {
+                            let required_through = height.max(chunk_end);
+                            if index_snapshot
+                                .ironwood_payloads_through()?
+                                .is_none_or(|through| through < required_through)
+                            {
+                                return Err(IndexError::Coverage { height: required_through });
+                            }
                             let mut err = None;
                             index_snapshot.read_blocks(
                                 height,
@@ -409,16 +422,23 @@ impl CompactService {
                                 |record: ProtobufBlockRecord| {
                                     let mut block = record.0;
                                     match index_snapshot.ironwood_payloads(block.height as u32) {
-                                        Ok(Some(payloads)) => {
-                                            attach_ironwood_payloads(&mut block, &payloads);
+                                        Ok(payloads) => {
+                                            if let Err(status) = attach_ironwood_payloads(
+                                                &mut block,
+                                                payloads.as_deref().unwrap_or(&[]),
+                                            ) {
+                                                status_failure = Some(status);
+                                                return false;
+                                            }
                                         }
-                                        Ok(None) => {}
                                         Err(error) => {
                                             err = Some(error);
                                             return false;
                                         }
                                     }
-                                    chunk.push(project_block(block, pools, false));
+                                    let mut projected = project_block(block, pools, false);
+                                    projected.ironwood_opaque_payloads_included = true;
+                                    chunk.push(projected);
                                     true
                                 },
                             )?;
@@ -428,19 +448,32 @@ impl CompactService {
                             Ok(())
                         })
                     } else {
+                        if !snapshot.volatile_ironwood_payloads_complete {
+                            return Some(Err(Status::unavailable(
+                                "volatile head lacks complete ironwood opaque payload coverage",
+                            )));
+                        }
                         let ascending = cursor.ascending();
                         (0..=height.abs_diff(chunk_end)).try_for_each(|offset| {
                             let height = if ascending { height + offset } else { height - offset };
                             let record =
                                 snapshot.volatile(height).ok_or(IndexError::Coverage { height })?;
                             let mut block = record.to_proto();
-                            if let Some(payloads) = snapshot.volatile_ironwood_payloads(height) {
-                                attach_ironwood_payloads(&mut block, payloads);
+                            let payloads =
+                                snapshot.volatile_ironwood_payloads(height).unwrap_or(&[]);
+                            if let Err(status) = attach_ironwood_payloads(&mut block, payloads) {
+                                status_failure = Some(status);
+                                return Ok(());
                             }
-                            chunk.push(project_block(block, pools, false));
+                            let mut projected = project_block(block, pools, false);
+                            projected.ironwood_opaque_payloads_included = true;
+                            chunk.push(projected);
                             Ok(())
                         })
                     };
+                    if let Some(status) = status_failure {
+                        return Some(Err(status));
+                    }
                     if let Err(error) = result {
                         return Some(Err(cursor.map_read_error(error, durable)));
                     }
@@ -538,10 +571,10 @@ pub(crate) struct AdmittedRange {
     pub(crate) permit: WorkPermit,
 }
 
-async fn full_block_for(
+async fn raw_block_for(
     backend: &dyn StateBackend,
     block: &proto::CompactBlock,
-) -> Result<BlockHandle, Status> {
+) -> Result<Vec<u8>, Status> {
     let hash = block::Hash(
         block
             .hash
@@ -549,18 +582,18 @@ async fn full_block_for(
             .try_into()
             .map_err(|_| Status::internal("invalid compact block hash"))?,
     );
-    backend.block(hash).await?.ok_or_else(|| reorganized(block.height as u32))
+    backend.raw_block(hash).await?.ok_or_else(|| reorganized(block.height as u32))
 }
 
-async fn overlay_transparent(
+async fn overlay_transparent_raw(
     mut block: proto::CompactBlock,
-    full: BlockHandle,
+    raw_block: Vec<u8>,
     overlay: TransparentOverlay,
     permit: WorkPermit,
 ) -> Result<proto::CompactBlock, Status> {
     permit
         .into_spawn_blocking(move || {
-            add_transparent_txs(&mut block, full.view().transactions(), overlay)?;
+            add_transparent_txs_from_raw(&mut block, &raw_block, overlay)?;
             Ok::<_, Status>(block)
         })
         .await

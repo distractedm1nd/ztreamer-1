@@ -75,16 +75,33 @@ impl HeadFollower {
         state: IndexState,
         volatile_head: Vec<CompactBlockRecord>,
     ) -> Result<(), SnapshotError> {
-        self.publish_head_with_payloads(state, volatile_head, Vec::new())
+        self.publish_head_with_payloads_checked(state, volatile_head, Vec::new(), false)
     }
 
     /// Publishes the snapshot of `state` with `volatile_head` and its `(4, 2)` Ironwood opaque
-    /// payloads above its durable tip.
+    /// payloads above its durable tip, marking the volatile head payload-complete.
     pub fn publish_head_with_payloads(
         &self,
         state: IndexState,
         volatile_head: Vec<CompactBlockRecord>,
         volatile_ironwood_payloads: Vec<IronwoodBlockPayloads>,
+    ) -> Result<(), SnapshotError> {
+        self.publish_head_with_payloads_checked(
+            state,
+            volatile_head,
+            volatile_ironwood_payloads,
+            true,
+        )
+    }
+
+    /// Publishes the snapshot of `state` with `volatile_head`, its `(4, 2)` Ironwood opaque
+    /// payloads, and an explicit completeness flag.
+    pub fn publish_head_with_payloads_checked(
+        &self,
+        state: IndexState,
+        volatile_head: Vec<CompactBlockRecord>,
+        volatile_ironwood_payloads: Vec<IronwoodBlockPayloads>,
+        volatile_ironwood_payloads_complete: bool,
     ) -> Result<(), SnapshotError> {
         let old = self.snapshot.borrow().clone();
         let deep_reorg = !old.ready
@@ -98,6 +115,7 @@ impl HeadFollower {
             state,
             volatile_head,
             volatile_ironwood_payloads,
+            volatile_ironwood_payloads_complete,
             deep_reorg_epoch,
         )?;
         self.snapshot.send_replace(snapshot);
@@ -150,8 +168,8 @@ impl HeadFollower {
         if matches!(result, Err(HeadSyncError::DeepReorg { .. })) {
             self.begin_recovery();
         }
-        let (state, head, payloads) = result?;
-        self.publish_head_with_payloads(state, head, payloads)
+        let (state, head, payloads, complete) = result?;
+        self.publish_head_with_payloads_checked(state, head, payloads, complete)
             .expect("head reconciliation must produce a connected snapshot");
         Ok(state)
     }
@@ -181,11 +199,11 @@ impl HeadFollower {
         )
         .instrument(span.clone())
         .await;
-        let (state, head, payloads) = recovered.inspect_err(|error| {
+        let (state, head, payloads, complete) = recovered.inspect_err(|error| {
             span.record("otel.status_code", "ERROR");
             span.record("otel.status_description", tracing::field::display(error));
         })?;
-        self.publish_head_with_payloads(state, head, payloads)
+        self.publish_head_with_payloads_checked(state, head, payloads, complete)
             .expect("deep recovery must produce a connected snapshot");
         Ok(state)
     }

@@ -256,9 +256,27 @@ impl CompactService {
             lightwallet_protocol_version: "v0.7.0-pq.1".to_owned(),
             pq_transparent_support: self.backend.supports_pq_transparent(),
             pq_compact_support: self.pq_compact_support,
-            ironwood_opaque_payload_support: self.ironwood_payload_support,
+            ironwood_opaque_payload_support: self.effective_ironwood_payload_support(&self.snapshot()),
             ..Default::default()
         }
+    }
+
+    /// Returns `true` only when `ironwood_payload_support` is enabled AND both the durable index
+    /// and any volatile head blocks have verified complete `ironwood_payloads` coverage.
+    pub(crate) fn effective_ironwood_payload_support(&self, snapshot: &ServingSnapshot) -> bool {
+        if !self.ironwood_payload_support {
+            return false;
+        }
+        if let Some(tip) = snapshot.durable_tip {
+            let Ok(index_snapshot) = self.index.snapshot(snapshot.generation) else {
+                return false;
+            };
+            match index_snapshot.ironwood_payloads_through() {
+                Ok(Some(through)) if through >= tip.height => {}
+                _ => return false,
+            }
+        }
+        snapshot.volatile_head.is_empty() || snapshot.volatile_ironwood_payloads_complete
     }
 
     /// The first height on this network that can carry Ironwood actions, or `None` when NU6.3 is

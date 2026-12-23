@@ -39,6 +39,21 @@ pub trait StateBackend: Send + Sync + 'static {
     /// The handle retains the embedded node's memory reservation until its last clone drops.
     async fn block(&self, hash: block::Hash) -> Result<Option<BlockHandle>, BackendError>;
 
+    /// Consensus-serialized bytes of a best-chain block by hash. `None` when absent.
+    ///
+    /// Backends talking to a remote node can override this to avoid `zakura-chain`'s
+    /// Variant-0-only transaction deserializer on blocks carrying `(4, 2)` Ironwood payloads.
+    async fn raw_block(&self, hash: block::Hash) -> Result<Option<Vec<u8>>, BackendError> {
+        self.block(hash)
+            .await?
+            .map(|handle| {
+                handle.view().zcash_serialize_to_vec().map_err(|error| {
+                    BackendError::Unexpected(format!("block does not serialize: {error}"))
+                })
+            })
+            .transpose()
+    }
+
     /// A full block from the best chain by height. `None` when the best chain has no block at
     /// `height`, for example above the tip. The handle retains the embedded node's memory
     /// reservation until its last clone drops.

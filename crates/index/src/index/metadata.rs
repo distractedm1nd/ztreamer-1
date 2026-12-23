@@ -55,6 +55,7 @@ use ztreamer_chain::codec::TreeSizes;
 const STATE: &[u8] = b"state";
 const IDENTITY: &[u8] = b"identity";
 const TREES: &[u8] = b"trees";
+const IRONWOOD_PAYLOADS_THROUGH: &[u8] = b"ironwood_payloads_through";
 /// The bytes of the identity before the genesis hash: the schema version and the fixed policy.
 const POLICY_BYTES: usize = 16;
 const STATE_V1: u8 = 1;
@@ -102,6 +103,34 @@ impl Metadata {
         match through {
             Some(height) => self.0.put(txn, TREES, height.to_be_bytes().as_slice())?,
             None => drop(self.0.delete(txn, TREES)?),
+        }
+        Ok(())
+    }
+
+    /// The last height through which `ironwood_payloads` coverage is verified complete, or
+    /// `None` if no durable block has verified payload coverage.
+    pub(crate) fn get_ironwood_payloads_through(
+        &self,
+        txn: &RoTxn<'_>,
+    ) -> Result<Option<u32>, IndexError> {
+        self.0
+            .get(txn, IRONWOOD_PAYLOADS_THROUGH)?
+            .map(|bytes| bytes.try_into().map(u32::from_be_bytes).map_err(|_| IndexError::Metadata))
+            .transpose()
+    }
+
+    /// Writes the last height through which `ironwood_payloads` coverage is verified complete.
+    /// `None` deletes the row.
+    pub(crate) fn put_ironwood_payloads_through(
+        &self,
+        txn: &mut RwTxn<'_>,
+        through: Option<u32>,
+    ) -> Result<(), IndexError> {
+        match through {
+            Some(height) => {
+                self.0.put(txn, IRONWOOD_PAYLOADS_THROUGH, height.to_be_bytes().as_slice())?
+            }
+            None => drop(self.0.delete(txn, IRONWOOD_PAYLOADS_THROUGH)?),
         }
         Ok(())
     }

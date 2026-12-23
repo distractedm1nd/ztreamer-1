@@ -2,7 +2,9 @@
 //! [`proto::CompactTx`].
 
 use tonic::Status;
+#[cfg(test)]
 use zakura_chain::{transaction, transparent};
+#[cfg(test)]
 use ztreamer_chain::types::v7_compact_fee;
 use ztreamer_protocol::proto;
 
@@ -25,8 +27,112 @@ impl TransparentOverlay {
     }
 }
 
+/// Overlays legacy and/or post-quantum transparent data decoded from raw consensus block bytes
+/// onto `block`, handling v7 `(4, 2)` Ironwood opaque-payload transactions without invoking
+/// `zakura-chain`'s Variant-0-only deserializer.
+pub(crate) fn add_transparent_txs_from_raw(
+    block: &mut proto::CompactBlock,
+    raw_block: &[u8],
+    overlay: TransparentOverlay,
+) -> Result<(), Status> {
+    if overlay.is_empty() {
+        return Ok(());
+    }
+    let parsed = ztreamer_chain::parser::parse_raw_block_transparent(raw_block)
+        .map_err(|error| Status::internal(format!("raw transparent block parse failed: {error}")))?;
+    let existing = std::mem::take(&mut block.vtx);
+    let mut merged = Vec::with_capacity(existing.len());
+    let mut existing = existing.into_iter().peekable();
+    for tx in parsed {
+        let index = tx.index;
+        while existing.peek().is_some_and(|compact| compact.index < index) {
+            merged.push(existing.next().expect("peeked transaction exists"));
+        }
+        let existing_tx = existing.next_if(|compact| compact.index == index);
+        let vin: Vec<_> = if overlay.legacy {
+            tx.io
+                .vin
+                .into_iter()
+                .map(|input| proto::CompactTxIn {
+                    prevout_txid: input.prevout_txid.to_vec(),
+                    prevout_index: input.prevout_index,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let vout: Vec<_> = if overlay.legacy {
+            tx.io
+                .vout
+                .into_iter()
+                .map(|output| proto::TxOut {
+                    value: output.value,
+                    script_pub_key: output.script_pub_key,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let pq_vin: Vec<_> = if overlay.pq {
+            tx.io
+                .pq_vin
+                .into_iter()
+                .map(|input| proto::CompactTxIn {
+                    prevout_txid: input.prevout_txid.to_vec(),
+                    prevout_index: input.prevout_index,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let pq_vout: Vec<_> = if overlay.pq {
+            tx.io
+                .pq_vout
+                .into_iter()
+                .map(|output| proto::CompactPqTxOut {
+                    value: output.value,
+                    format: u32::from(output.format),
+                    scheme: u32::from(output.scheme),
+                    commitment: output.commitment.to_vec(),
+                    index: output.index,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if vin.is_empty() && vout.is_empty() && pq_vin.is_empty() && pq_vout.is_empty() {
+            if let Some(compact) = existing_tx {
+                merged.push(compact);
+            }
+            continue;
+        }
+        let mut compact = existing_tx.unwrap_or_else(|| proto::CompactTx {
+            index,
+            txid: tx.txid.map(|id| id.0.to_vec()).unwrap_or_default(),
+            fee: tx.io.fee,
+            ..Default::default()
+        });
+        if compact.fee == 0 {
+            compact.fee = tx.io.fee;
+        }
+        if overlay.legacy {
+            compact.vin = vin;
+            compact.vout = vout;
+        }
+        if overlay.pq {
+            compact.pq_vin = pq_vin;
+            compact.pq_vout = pq_vout;
+        }
+        merged.push(compact);
+    }
+    merged.extend(existing);
+    block.vtx = merged;
+    Ok(())
+}
+
 /// Overlays the selected transparent data from `transactions` onto `block`, merging any
 /// transparent-only transactions in block-index order in linear time.
+#[cfg(test)]
 pub(crate) fn add_transparent_txs<'a>(
     block: &mut proto::CompactBlock,
     transactions: impl IntoIterator<Item = &'a transaction::Transaction>,
@@ -89,6 +195,7 @@ pub(crate) fn add_transparent_txs<'a>(
 /// Reads `inputs()` rather than `spent_outpoints()` because `spent_outpoints()` chains v7
 /// post-quantum inputs after legacy inputs, and `CompactTx.vin` carries legacy transparent inputs
 /// only.
+#[cfg(test)]
 pub(crate) fn legacy_transparent_io(
     tx: &transaction::Transaction,
 ) -> (Vec<proto::CompactTxIn>, Vec<proto::TxOut>) {
@@ -116,6 +223,7 @@ pub(crate) fn legacy_transparent_io(
 ///
 /// PQ output `j` has outpoint index `n + j`, where `n` is the number of legacy outputs of the
 /// transaction's transparent bundle, regardless of whether `vout` is also included.
+#[cfg(test)]
 pub(crate) fn pq_transparent_io(
     tx: &transaction::Transaction,
 ) -> Result<(Vec<proto::CompactTxIn>, Vec<proto::CompactPqTxOut>), Status> {

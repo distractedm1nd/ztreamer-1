@@ -162,7 +162,7 @@ fn hash_v7(
     check_variant_consistency(&delta_entries, &effects, &auths)?;
     check_auth_requires_effect(&effects, &auths)?;
 
-    let is_coinbase =
+    let _is_coinbase =
         effects.binary_search_by_key(&BUNDLE_TYPE_COINBASE, |entry| entry.bundle_type).is_ok();
 
     let mut eff_state = blake2b_state(ZCASH_V7_EFF_BND_HASH);
@@ -213,12 +213,6 @@ fn hash_v7(
                 digest
             }
             (BUNDLE_TYPE_IRONWOOD, BUNDLE_VARIANT_2) => {
-                if is_coinbase {
-                    return Err(TransactionParseError::InvalidV7Bundle {
-                        offset: entry.offset,
-                        reason: "a coinbase transaction cannot contain Ironwood delivery variant 2",
-                    });
-                }
                 require_auth(&auths, entry.bundle_type, entry.offset)?;
                 let (digest, n_actions) = action_effects_digest(
                     entry.payload,

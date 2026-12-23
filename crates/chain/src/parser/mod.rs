@@ -188,6 +188,7 @@ impl BlockTransactions {
         hash: block::Hash,
         previous_hash: block::Hash,
         time: u32,
+        ironwood_payloads_complete: bool,
     ) -> Result<ParsedCompactBlock, CompactParseError> {
         let height = self.height;
         let overflow = |_| CompactParseError::CommitmentCount { height };
@@ -201,6 +202,7 @@ impl BlockTransactions {
             orchard_additions: self.orchard_additions.try_into().map_err(overflow)?,
             ironwood_additions: self.ironwood_additions.try_into().map_err(overflow)?,
             ironwood_payloads: self.ironwood_payloads,
+            ironwood_payloads_complete,
         })
     }
 }
@@ -252,7 +254,7 @@ pub fn parse_block(block: &RawIndexBlock) -> Result<ParsedCompactBlock, CompactP
         transactions.push(compact, payloads)?;
     }
     reader.finish().map_err(|source| CompactParseError::Framing { height, source })?;
-    transactions.into_block(block.hash, previous_hash, time)
+    transactions.into_block(block.hash, previous_hash, time, true)
 }
 
 /// Parses the block header and declared transaction count from raw consensus block bytes.
@@ -344,7 +346,7 @@ pub fn parse_raw_block_with_header(
     reader
         .finish()
         .map_err(|source| CompactParseError::Framing { height: expected_height, source })?;
-    Ok(transactions.into_block(header.hash, header.previous_hash, header.time)?)
+    Ok(transactions.into_block(header.hash, header.previous_hash, header.time, true)?)
 }
 
 /// Parses a serialized Zcash block at `expected_height` directly into a [`ParsedRawBlock`]
@@ -425,11 +427,12 @@ pub fn parse_zakura_block(
                 sapling_outputs,
                 orchard_actions,
                 ironwood_actions,
+                ironwood_bundle_variant: 0,
             },
             None,
         )?;
     }
-    transactions.into_block(hash, previous_hash, time)
+    transactions.into_block(hash, previous_hash, time, false)
 }
 
 fn compact_action_from_zakura(action: &orchard::Action) -> CompactShieldedAction {
@@ -463,7 +466,7 @@ pub fn parse_stored_block<'a>(
             .map_err(|source| CompactParseError::Transaction { height, index, source })?;
         compact.push(transaction, payloads)?;
     }
-    compact.into_block(hash, previous_hash, time)
+    compact.into_block(hash, previous_hash, time, true)
 }
 
 pub fn parse_transaction(
@@ -507,6 +510,7 @@ fn parse_transaction_from(
         sapling_outputs: Vec::new(),
         orchard_actions: Vec::new(),
         ironwood_actions: Vec::new(),
+        ironwood_bundle_variant: 0,
     };
     let mut ironwood_payloads = None;
 
@@ -561,6 +565,128 @@ fn parse_transaction_from(
     }
 
     Ok((compact, ironwood_payloads))
+}
+
+/// Parses legacy and post-quantum transparent inputs and outputs from raw transaction bytes
+/// (v1–v7, including `(4, 2)` Ironwood opaque-payload bundles) without calling `zakura-chain`'s
+/// Variant-0-only transaction deserializer.
+pub fn parse_transaction_transparent(
+    bytes: &[u8],
+) -> Result<crate::types::ParsedTransparentIo, TransactionParseError> {
+    if bytes.len() > MAX_TRANSACTION_BYTES {
+        return Err(TransactionParseError::TooLarge);
+    }
+    let mut reader = Reader::new(bytes);
+    let io = parse_transaction_transparent_from(&mut reader)?;
+    reader.finish()?;
+    Ok(io)
+}
+
+fn parse_transaction_transparent_from(
+    reader: &mut Reader<'_>,
+) -> Result<crate::types::ParsedTransparentIo, TransactionParseError> {
+    let header = reader.u32()?;
+    let version = header & 0x7fff_ffff;
+    let overwintered = header >> 31 != 0;
+    let mut io = crate::types::ParsedTransparentIo::default();
+
+    match (version, overwintered) {
+        (1, false) => {
+            reader.parse_transparent_bundle(&mut io)?;
+            reader.skip(4)?;
+        }
+        (2, false) => {
+            reader.parse_transparent_bundle(&mut io)?;
+            reader.skip(4)?;
+            reader.joinsplits(BCTV14_JOINSPLIT_BYTES)?;
+        }
+        (3, true) => {
+            reader.version_group(OVERWINTER_GROUP_ID)?;
+            reader.parse_transparent_bundle(&mut io)?;
+            reader.skip(8)?;
+            reader.joinsplits(BCTV14_JOINSPLIT_BYTES)?;
+        }
+        (4, true) => {
+            reader.version_group(SAPLING_GROUP_ID)?;
+            reader.parse_transparent_bundle(&mut io)?;
+            reader.skip(8)?;
+            let balance_offset = reader.offset();
+            let value_balance = reader.i64()?;
+            let _ = reader.sapling_v4(value_balance, balance_offset)?;
+        }
+        (5, true) => {
+            reader.version_group(V5_GROUP_ID)?;
+            let _ = reader.consensus_branch_id(NetworkUpgrade::Nu5)?;
+            reader.skip(8)?;
+            reader.parse_transparent_bundle(&mut io)?;
+            let _ = reader.sapling_v5()?;
+            let _ = reader.actions(false)?;
+        }
+        (6, true) => {
+            reader.version_group(V6_GROUP_ID)?;
+            let _ = reader.consensus_branch_id(NetworkUpgrade::Nu6_3)?;
+            reader.skip(8)?;
+            reader.parse_transparent_bundle(&mut io)?;
+            let _ = reader.sapling_v5()?;
+            let _ = reader.actions(false)?;
+            let _ = reader.actions(true)?;
+        }
+        (7, true) => {
+            reader.version_group(V7_GROUP_ID)?;
+            reader.skip(V7_HEADER_COMMON_BYTES)?;
+            io = v7::parse_v7_transparent(reader)?;
+        }
+        _ => return Err(TransactionParseError::UnsupportedHeader { header }),
+    }
+    Ok(io)
+}
+
+/// Parses transparent inputs and outputs for every transaction in a raw serialized block,
+/// computing txids only for transactions with non-empty transparent data.
+pub fn parse_raw_block_transparent(
+    bytes: &[u8],
+) -> Result<Vec<crate::types::ParsedTransparentTx>, RawBlockParseError> {
+    let header = parse_block_header(bytes)
+        .map_err(|source| BlockAtHeightError::Decode { height: 0, source })?;
+    let Some(transactions_bytes) = bytes.get(header.transactions_offset..) else {
+        return Err(CompactParseError::Framing {
+            height: 0,
+            source: TransactionParseError::Truncated { offset: bytes.len() },
+        }
+        .into());
+    };
+    let mut reader = Reader::with_base(transactions_bytes, header.transactions_offset);
+    let mut out = Vec::with_capacity(header.transaction_count);
+    for index in 0..header.transaction_count {
+        let start = reader.offset();
+        let io = parse_transaction_transparent_from(&mut reader)
+            .map_err(|source| CompactParseError::Transaction { height: 0, index, source })?;
+        let end = reader.offset();
+        if end - start > MAX_TRANSACTION_BYTES {
+            return Err(CompactParseError::Transaction {
+                height: 0,
+                index,
+                source: TransactionParseError::TooLarge,
+            }
+            .into());
+        }
+        let txid = if io.is_empty() {
+            None
+        } else {
+            let tx_slice = &bytes[start..end];
+            Some(txid::txid_from_slice(tx_slice).map_err(|source| {
+                BlockAtHeightError::Decode {
+                    height: 0,
+                    source: RawBlockError::Deserialize(source),
+                }
+            })?)
+        };
+        out.push(crate::types::ParsedTransparentTx { index: index as u64, txid, io });
+    }
+    reader
+        .finish()
+        .map_err(|source| CompactParseError::Framing { height: 0, source })?;
+    Ok(out)
 }
 
 #[cfg(test)]

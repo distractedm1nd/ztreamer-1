@@ -1057,6 +1057,7 @@ fn every_pool_record() -> CompactBlockRecord {
             }],
             orchard_actions: vec![action(11)],
             ironwood_actions: vec![action(12)],
+            ironwood_bundle_variant: 0,
         }],
         end_tree_sizes: TreeSizes { sapling: 13, orchard: 14, ironwood: 15 },
     }
