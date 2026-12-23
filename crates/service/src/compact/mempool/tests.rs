@@ -676,7 +676,7 @@ async fn send_forwards_v7_ironwood_opaque_tx_raw_and_mempool_tx_gates_flag() {
     let Ok(src) = std::fs::read_to_string(path) else {
         return;
     };
-    // Pick vector #4 (the smallest opaque-payload v7 transaction, 6314 bytes).
+    // Pick vector #2 (the smallest fixed-1,600-byte opaque-payload v7 transaction).
     let mut pos = 0usize;
     let mut chosen = None;
     let mut idx = 0usize;
@@ -691,7 +691,7 @@ async fn send_forwards_v7_ironwood_opaque_tx_raw_and_mempool_tx_gates_flag() {
         let txid_marker = "txid: \"";
         let txid_start = end + src[end..].find(txid_marker).unwrap() + txid_marker.len();
         let expected_txid = src[txid_start..txid_start + 64].to_owned();
-        if idx == 4 {
+        if idx == 2 {
             let mut raw = hex::decode(&expected_txid).unwrap();
             raw.reverse();
             chosen = Some((hex_str, hex::encode(raw)));
@@ -700,7 +700,7 @@ async fn send_forwards_v7_ironwood_opaque_tx_raw_and_mempool_tx_gates_flag() {
         pos = txid_start + 64;
         idx += 1;
     }
-    let (tx_hex, expected_txid) = chosen.expect("vector #4 exists");
+    let (tx_hex, expected_txid) = chosen.expect("vector #2 exists");
     let tx_bytes = hex::decode(&tx_hex).unwrap();
 
     let reply_txid = expected_txid.clone();

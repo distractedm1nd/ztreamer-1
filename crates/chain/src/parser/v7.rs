@@ -22,7 +22,7 @@ use crate::{
     epk_shift::shifted_ephemeral_key,
     types::{
         CompactSaplingOutput, CompactShieldedAction, CompactTransaction, IronwoodTxPayloads,
-        MAX_IRONWOOD_OPAQUE_PAYLOAD_BYTES, v7_compact_fee,
+        IRONWOOD_OPAQUE_PAYLOAD_BYTES, v7_compact_fee,
     },
 };
 
@@ -337,17 +337,16 @@ fn parse_v7_ironwood_delivery_effects(
     }
     // Single-byte flags field follows the action descriptions in ZIP 248.
     sub.skip(1)?;
-    let len_offset = sub.offset();
-    let payload_len = sub.compact_size(MAX_IRONWOOD_OPAQUE_PAYLOAD_BYTES)?;
     let total_bytes = actions
         .len()
-        .checked_mul(payload_len)
-        .ok_or(TransactionParseError::LengthLimit { offset: len_offset })?;
+        .checked_mul(IRONWOOD_OPAQUE_PAYLOAD_BYTES)
+        .ok_or(TransactionParseError::LengthLimit { offset })?;
     let raw_bytes = sub.take(total_bytes)?.to_vec();
     sub.finish()?;
     let action_count = u32::try_from(actions.len())
         .map_err(|_| TransactionParseError::LengthLimit { offset })?;
-    let payload_len = u16::try_from(payload_len).expect("bound checked against 2048");
+    let payload_len =
+        u16::try_from(IRONWOOD_OPAQUE_PAYLOAD_BYTES).expect("1600 fits in u16");
     Ok((actions, IronwoodTxPayloads { tx_index, action_count, payload_len, raw_bytes }))
 }
 

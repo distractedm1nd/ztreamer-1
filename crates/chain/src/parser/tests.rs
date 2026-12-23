@@ -1322,7 +1322,6 @@ fn non_canonical_shielded_commitments_are_rejected_at_ingest() {
 
 fn build_v7_ironwood_delivery_tx(
     n_actions: usize,
-    payload_len: usize,
     payload_bytes: &[u8],
     trailing: &[u8],
     as_coinbase: bool,
@@ -1339,7 +1338,7 @@ fn build_v7_ironwood_delivery_tx(
     push_compact_size(&mut tx, 2);
     tx.extend_from_slice(&100i64.to_le_bytes());
 
-    // Build Ironwood (4, 2) effecting bundle payload.
+    // Build Ironwood (4, 2) effecting bundle payload (fixed 1,600 B per action, no length prefix).
     let mut iw_eff = Vec::new();
     push_compact_size(&mut iw_eff, n_actions);
     for i in 0..n_actions {
@@ -1354,7 +1353,6 @@ fn build_v7_ironwood_delivery_tx(
         iw_eff.extend_from_slice(&[0u8; 80]); // outCiphertext
     }
     iw_eff.push(0x03); // flags
-    push_compact_size(&mut iw_eff, payload_len);
     iw_eff.extend_from_slice(payload_bytes);
     iw_eff.extend_from_slice(trailing);
 
@@ -1402,67 +1400,60 @@ fn build_v7_ironwood_delivery_tx(
 #[test]
 fn v7_ironwood_delivery_parses_payloads_and_enforces_bounds() {
     let dummy_txid = transaction::Hash([0x11; 32]);
+    let fixed = crate::types::IRONWOOD_OPAQUE_PAYLOAD_BYTES;
 
-    // Non-empty 32-byte payloads across 2 actions.
+    // Fixed 1,600-byte payloads across 2 actions.
     let mut raw = Vec::new();
-    raw.extend_from_slice(&[0xaa; 32]);
-    raw.extend_from_slice(&[0xbb; 32]);
-    let tx = build_v7_ironwood_delivery_tx(2, 32, &raw, &[], false);
+    raw.extend_from_slice(&vec![0xaa; fixed]);
+    raw.extend_from_slice(&vec![0xbb; fixed]);
+    let tx = build_v7_ironwood_delivery_tx(2, &raw, &[], false);
     let (compact, payloads) = parse_transaction_with_payloads(&tx, dummy_txid, 3).unwrap();
     assert_eq!(compact.ironwood_actions.len(), 2);
     let payloads = payloads.unwrap();
     assert_eq!(payloads.tx_index, 3);
     assert_eq!(payloads.action_count, 2);
-    assert_eq!(payloads.payload_len, 32);
-    assert_eq!(payloads.to_vec_of_bytes(), vec![vec![0xaa; 32], vec![0xbb; 32]]);
+    assert_eq!(payloads.payload_len, fixed as u16);
+    assert_eq!(payloads.to_vec_of_bytes(), vec![vec![0xaa; fixed], vec![0xbb; fixed]]);
     let encoded = crate::codec::encode_ironwood_payloads(std::slice::from_ref(&payloads)).unwrap();
     assert_eq!(crate::codec::decode_ironwood_payloads(&encoded).unwrap(), vec![payloads]);
     assert!(validate_and_hash_transaction(&tx).is_ok());
     let (_, auth_digest) = validate_and_hash_wtxid(&tx).unwrap();
     assert!(auth_digest.is_some());
 
-    // Empty 0-byte payloads preserve nActions zero-length entries.
-    let empty_tx = build_v7_ironwood_delivery_tx(3, 0, &[], &[], false);
-    let (compact, payloads) = parse_transaction_with_payloads(&empty_tx, dummy_txid, 1).unwrap();
-    assert_eq!(compact.ironwood_actions.len(), 3);
-    let payloads = payloads.unwrap();
-    assert_eq!(payloads.payload_len, 0);
-    assert_eq!(payloads.action_count, 3);
-    assert_eq!(payloads.to_vec_of_bytes(), vec![Vec::<u8>::new(); 3]);
-    let encoded = crate::codec::encode_ironwood_payloads(std::slice::from_ref(&payloads)).unwrap();
-    assert_eq!(crate::codec::decode_ironwood_payloads(&encoded).unwrap(), vec![payloads]);
-    assert!(validate_and_hash_transaction(&empty_tx).is_ok());
-
-    // Maximum allowed payload length (2048 B) succeeds.
-    let max_bytes = vec![0x42; 2048];
-    let max_tx = build_v7_ironwood_delivery_tx(1, 2048, &max_bytes, &[], false);
-    let (_, payloads) = parse_transaction_with_payloads(&max_tx, dummy_txid, 0).unwrap();
-    assert_eq!(payloads.unwrap().payload_len, 2048);
-
-    // Payload length > 2048 is rejected.
-    let over_bytes = vec![0x42; 2049];
-    let over_tx = build_v7_ironwood_delivery_tx(1, 2049, &over_bytes, &[], false);
+    // Empty 0-byte variant-2 payloads are rejected.
+    let empty_tx = build_v7_ironwood_delivery_tx(1, &[], &[], false);
     assert!(matches!(
-        parse_transaction_with_payloads(&over_tx, dummy_txid, 0),
-        Err(TransactionParseError::LengthLimit { .. })
+        parse_transaction_with_payloads(&empty_tx, dummy_txid, 1),
+        Err(TransactionParseError::Truncated { .. })
     ));
 
-    // Truncated payload is rejected.
-    let trunc_tx = build_v7_ironwood_delivery_tx(2, 32, &[0xaa; 31], &[], false);
+    // Codec rejects non-1,600-byte lengths.
+    for bad_len in [0u16, 4, 1599, 1601, 2048] {
+        let bad = crate::types::IronwoodTxPayloads {
+            tx_index: 0,
+            action_count: 1,
+            payload_len: bad_len,
+            raw_bytes: vec![0xaa; usize::from(bad_len)],
+        };
+        assert!(crate::codec::encode_ironwood_payloads(&[bad]).is_err());
+    }
+
+    // Truncated payload (1,599 B for 1 action) is rejected.
+    let trunc_tx = build_v7_ironwood_delivery_tx(1, &vec![0xaa; fixed - 1], &[], false);
     assert!(matches!(
         parse_transaction_with_payloads(&trunc_tx, dummy_txid, 0),
         Err(TransactionParseError::Truncated { .. })
     ));
 
-    // Trailing bytes inside bundle payload are rejected.
-    let trailing_tx = build_v7_ironwood_delivery_tx(1, 16, &[0xaa; 16], &[0x00], false);
+    // Trailing byte (1,601 B for 1 action) inside bundle payload is rejected.
+    let trailing_tx = build_v7_ironwood_delivery_tx(1, &vec![0xaa; fixed], &[0x00], false);
     assert!(matches!(
         parse_transaction_with_payloads(&trailing_tx, dummy_txid, 0),
         Err(TransactionParseError::TrailingBytes { .. })
     ));
 
     // Coinbase with (4, 2) is rejected.
-    let coinbase_tx = build_v7_ironwood_delivery_tx(1, 16, &[0xaa; 16], &[], true);
+    let coinbase_tx = build_v7_ironwood_delivery_tx(1, &vec![0xaa; fixed], &[], true);
     assert!(matches!(
         parse_transaction_with_payloads(&coinbase_tx, dummy_txid, 0),
         Err(TransactionParseError::InvalidV7Bundle { .. })
@@ -1511,7 +1502,7 @@ fn v7_ironwood_delivery_txid_matches_official_vector_structure() {
         pos = auth_start + 64;
         checked += 1;
     }
-    assert_eq!(checked, 6);
+    assert_eq!(checked, 3);
 }
 
 #[test]

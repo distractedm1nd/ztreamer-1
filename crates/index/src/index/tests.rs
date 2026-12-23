@@ -1317,18 +1317,20 @@ fn ironwood_payloads_store_only_v2_blocks_and_unwind_on_reorg() {
     let dir = tempfile::tempdir().unwrap();
     let index = open_index(dir.path());
     let mut blocks: Vec<_> = (0..=10).map(|height| parsed(record(height, Vec::new()))).collect();
-    // Block 4 has a non-empty (4, 2) payload; block 7 has a 0-byte (4, 2) payload.
+    // Block 4 and block 7 both carry fixed 1,600-byte (4, 2) payloads.
     let p4 = IronwoodTxPayloads {
         tx_index: 2,
         action_count: 2,
-        payload_len: 16,
-        raw_bytes: (0..32u8).collect(),
+        payload_len: ztreamer_chain::types::IRONWOOD_OPAQUE_PAYLOAD_BYTES as u16,
+        raw_bytes: (0..2 * ztreamer_chain::types::IRONWOOD_OPAQUE_PAYLOAD_BYTES)
+            .map(|i| (i & 0xff) as u8)
+            .collect(),
     };
     let p7 = IronwoodTxPayloads {
         tx_index: 1,
         action_count: 3,
-        payload_len: 0,
-        raw_bytes: Vec::new(),
+        payload_len: ztreamer_chain::types::IRONWOOD_OPAQUE_PAYLOAD_BYTES as u16,
+        raw_bytes: vec![0x5a; 3 * ztreamer_chain::types::IRONWOOD_OPAQUE_PAYLOAD_BYTES],
     };
     blocks[4].ironwood_payloads = vec![p4.clone()];
     blocks[7].ironwood_payloads = vec![p7.clone()];

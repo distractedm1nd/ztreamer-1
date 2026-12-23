@@ -17,8 +17,8 @@ pub type EphemeralKey = [u8; 32];
 /// The first 52 bytes of a shielded output ciphertext, as the compact format keeps them.
 pub type Ciphertext = [u8; 52];
 
-/// Maximum per-action opaque payload length in a v7 `(4, 2)` Ironwood delivery bundle.
-pub const MAX_IRONWOOD_OPAQUE_PAYLOAD_BYTES: usize = 2_048;
+/// Fixed per-action opaque payload length in a v7 `(4, 2)` Ironwood delivery bundle.
+pub const IRONWOOD_OPAQUE_PAYLOAD_BYTES: usize = 1_600;
 
 /// Opaque delivery payloads for one v7 `(4, 2)` Ironwood transaction.
 ///
@@ -30,20 +30,19 @@ pub struct IronwoodTxPayloads {
     pub tx_index: u64,
     /// Number of Ironwood actions in this transaction.
     pub action_count: u32,
-    /// Shared per-action payload length (`0..=2048`).
+    /// Fixed per-action payload length (`1_600`).
     pub payload_len: u16,
-    /// Concatenated `action_count * payload_len` raw payload bytes.
+    /// Concatenated `action_count * 1_600` raw payload bytes.
     pub raw_bytes: Vec<u8>,
 }
 
 impl IronwoodTxPayloads {
-    /// Expands this compact representation into `action_count` per-action byte vectors,
-    /// preserving empty `0 B` payloads as `action_count` zero-length `Vec::new()` entries.
+    /// Expands this compact representation into `action_count` fixed 1,600-byte per-action vectors.
     pub fn to_vec_of_bytes(&self) -> Vec<Vec<u8>> {
         let len = usize::from(self.payload_len);
         let count = self.action_count as usize;
         if len == 0 {
-            return vec![Vec::new(); count];
+            return Vec::new();
         }
         self.raw_bytes.chunks_exact(len).take(count).map(<[u8]>::to_vec).collect()
     }

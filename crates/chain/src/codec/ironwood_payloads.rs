@@ -9,20 +9,20 @@
 //! for each entry (strictly increasing `tx_index`):
 //!     tx_index: u64
 //!     action_count: u32
-//!     payload_len: u16        // 0..=2048
-//!     raw_bytes: [u8; action_count * payload_len]
+//!     payload_len: u16        // fixed 1600
+//!     raw_bytes: [u8; action_count * 1600]
 //! ```
 
 use crate::{
     codec::{CodecError, Reader},
-    types::{IronwoodTxPayloads, MAX_IRONWOOD_OPAQUE_PAYLOAD_BYTES},
+    types::{IRONWOOD_OPAQUE_PAYLOAD_BYTES, IronwoodTxPayloads},
 };
 
 /// Encodes one block's non-empty `(4, 2)` Ironwood opaque payloads without compression.
 ///
 /// Returns [`CodecError::InvalidRecord`] if `entries` is empty, `tx_index` values are not strictly
-/// increasing, `action_count == 0`, `payload_len > 2048`, or `raw_bytes.len()` does not equal
-/// `action_count * payload_len`.
+/// increasing, `action_count == 0`, `payload_len != 1600`, or `raw_bytes.len()` does not equal
+/// `action_count * 1600`.
 pub fn encode_ironwood_payloads(entries: &[IronwoodTxPayloads]) -> Result<Vec<u8>, CodecError> {
     if entries.is_empty() {
         return Err(CodecError::InvalidRecord);
@@ -36,7 +36,7 @@ pub fn encode_ironwood_payloads(entries: &[IronwoodTxPayloads]) -> Result<Vec<u8
         }
         prev_tx_index = Some(entry.tx_index);
         if entry.action_count == 0
-            || usize::from(entry.payload_len) > MAX_IRONWOOD_OPAQUE_PAYLOAD_BYTES
+            || usize::from(entry.payload_len) != IRONWOOD_OPAQUE_PAYLOAD_BYTES
         {
             return Err(CodecError::InvalidRecord);
         }
@@ -81,7 +81,7 @@ pub fn decode_ironwood_payloads(bytes: &[u8]) -> Result<Vec<IronwoodTxPayloads>,
         prev_tx_index = Some(tx_index);
         let action_count = reader.u32()?;
         let payload_len = reader.u16()?;
-        if action_count == 0 || usize::from(payload_len) > MAX_IRONWOOD_OPAQUE_PAYLOAD_BYTES {
+        if action_count == 0 || usize::from(payload_len) != IRONWOOD_OPAQUE_PAYLOAD_BYTES {
             return Err(CodecError::InvalidRecord);
         }
         let byte_len = (action_count as usize)

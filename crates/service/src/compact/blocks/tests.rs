@@ -1733,19 +1733,30 @@ async fn ironwood_opaque_payloads_opt_in_durable_volatile_and_unary_omission() {
         ironwood_actions: vec![action(seed), action(seed + 10)],
     };
 
-    // Populate blocks 0..=2 durably (block 1 carries a non-empty payload) and block 3 volatile
-    // (block 3 carries a 0-byte empty payload with 2 actions).
+    // Populate blocks 0..=2 durably (block 1 carries fixed 1,600 B payloads) and block 3
+    // volatile (block 3 also carries fixed 1,600 B payloads for 2 actions).
+    let fixed = ztreamer_chain::types::IRONWOOD_OPAQUE_PAYLOAD_BYTES;
+    let d0 = vec![0x11; fixed];
+    let d1 = vec![0x22; fixed];
+    let mut d_raw = Vec::with_capacity(2 * fixed);
+    d_raw.extend_from_slice(&d0);
+    d_raw.extend_from_slice(&d1);
     let p_durable = IronwoodTxPayloads {
         tx_index: 1,
         action_count: 2,
-        payload_len: 4,
-        raw_bytes: vec![1, 2, 3, 4, 5, 6, 7, 8],
+        payload_len: fixed as u16,
+        raw_bytes: d_raw,
     };
+    let v0 = vec![0x33; fixed];
+    let v1 = vec![0x44; fixed];
+    let mut v_raw = Vec::with_capacity(2 * fixed);
+    v_raw.extend_from_slice(&v0);
+    v_raw.extend_from_slice(&v1);
     let p_volatile = IronwoodTxPayloads {
         tx_index: 1,
         action_count: 2,
-        payload_len: 0,
-        raw_bytes: Vec::new(),
+        payload_len: fixed as u16,
+        raw_bytes: v_raw,
     };
 
     let b0 = parsed(ztreamer_chain::test_utils::record(0, Vec::new()));
@@ -1804,7 +1815,7 @@ async fn ironwood_opaque_payloads_opt_in_durable_volatile_and_unary_omission() {
     ));
 
     // Enabled GetBlockRange with [IRONWOOD, IRONWOOD_OPAQUE_PAYLOADS] falls back cleanly and
-    // serves both durable (height 1) and volatile (height 3, empty 0-byte) payloads.
+    // serves both durable (height 1) and volatile (height 3) fixed 1,600 B payloads.
     assert!(matches!(
         enabled.encoded_range_frames(Request::new(req.clone()), false).await.unwrap(),
         EncodedRangeFrames::Fallback(_)
@@ -1816,13 +1827,7 @@ async fn ironwood_opaque_payloads_opt_in_durable_volatile_and_unary_omission() {
     }
     assert_eq!(got.len(), 4);
     assert!(got[0].vtx.is_empty());
-    assert_eq!(
-        got[1].vtx[0].ironwood_opaque_payloads,
-        vec![vec![1, 2, 3, 4], vec![5, 6, 7, 8]]
-    );
+    assert_eq!(got[1].vtx[0].ironwood_opaque_payloads, vec![d0, d1]);
     assert!(got[2].vtx.is_empty());
-    assert_eq!(
-        got[3].vtx[0].ironwood_opaque_payloads,
-        vec![Vec::<u8>::new(), Vec::<u8>::new()]
-    );
+    assert_eq!(got[3].vtx[0].ironwood_opaque_payloads, vec![v0, v1]);
 }

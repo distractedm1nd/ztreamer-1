@@ -7,7 +7,7 @@
 use blake2b_simd::{Params, State};
 use zakura_chain::transaction;
 
-use crate::types::MAX_IRONWOOD_OPAQUE_PAYLOAD_BYTES;
+use crate::types::IRONWOOD_OPAQUE_PAYLOAD_BYTES;
 
 use super::super::{
     MAX_TRANSACTION_BYTES, ORCHARD_ACTION_BYTES, SAPLING_OUTPUT_PREFIX_BYTES,
@@ -618,11 +618,9 @@ fn action_effects_digest(
     validate_orchard_flags(flags[0], persons.allow_cross_address, flags_offset)?;
 
     let delivery_digest = if has_delivery {
-        let len = sub.compact_size(MAX_IRONWOOD_OPAQUE_PAYLOAD_BYTES)?;
         let mut dlv = blake2b_state(ZCASH_IRONWOOD_DELIVERY_ROOT_HASH);
-        write_compact_size(&mut dlv, len);
         for _ in 0..count {
-            let entry = sub.take(len)?;
+            let entry = sub.take(IRONWOOD_OPAQUE_PAYLOAD_BYTES)?;
             dlv.update(&blake2b_single(ZCASH_IRONWOOD_DELIVERY_ENTRY_HASH, entry));
         }
         Some(finalize_blake2b(dlv))
