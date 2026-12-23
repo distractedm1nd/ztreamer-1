@@ -9,10 +9,7 @@ use std::collections::HashSet;
 use tonic::Status;
 #[cfg(test)]
 use zakura_chain::serialization::ZcashDeserialize as _;
-use zakura_chain::{
-    serialization::BytesInDisplayOrder as _,
-    transaction,
-};
+use zakura_chain::{serialization::BytesInDisplayOrder as _, transaction};
 use ztreamer_chain::{
     parser::{parse_transaction_transparent, parse_transaction_with_payloads},
     types::{CompactShieldedAction, CompactTransaction, IronwoodTxPayloads},
@@ -321,8 +318,8 @@ fn compact_mempool_tx_bytes<B: AsRef<[u8]>>(
             continue;
         }
         let bytes = bytes.as_ref();
-        let (parsed, ironwood_payloads) =
-            parse_transaction_with_payloads(bytes, *txid, 0).map_err(|error| {
+        let (parsed, ironwood_payloads) = parse_transaction_with_payloads(bytes, *txid, 0)
+            .map_err(|error| {
                 Status::internal(format!("mempool transaction {txid} is unparsable: {error}"))
             })?;
         let mut compact_tx = convert_transaction(&parsed, pools);
@@ -337,13 +334,16 @@ fn compact_mempool_tx_bytes<B: AsRef<[u8]>>(
             });
             compact_tx.ironwood_opaque_payloads =
                 payloads.try_to_vec_of_bytes().map_err(|error| {
-                    Status::internal(format!("mempool tx {txid} has invalid opaque payload: {error}"))
+                    Status::internal(format!(
+                        "mempool tx {txid} has invalid opaque payload: {error}"
+                    ))
                 })?;
             compact_tx.ironwood_bundle_variant = parsed.ironwood_bundle_variant;
         }
         if pools.needs_transparent() {
-            let parsed_transparent = parse_transaction_transparent(bytes)
-                .map_err(|error| Status::internal(format!("mempool tx {txid} transparent parse failed: {error}")))?;
+            let parsed_transparent = parse_transaction_transparent(bytes).map_err(|error| {
+                Status::internal(format!("mempool tx {txid} transparent parse failed: {error}"))
+            })?;
             let (vin, vout) = if pools.transparent {
                 (
                     parsed_transparent

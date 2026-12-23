@@ -66,10 +66,16 @@ pub fn encode_ironwood_payloads(entries: &[IronwoodTxPayloads]) -> Result<Vec<u8
 
 /// Decodes one block's uncompressed `ironwood_payloads` row.
 pub fn decode_ironwood_payloads(bytes: &[u8]) -> Result<Vec<IronwoodTxPayloads>, CodecError> {
+    const MIN_ENTRY_BYTES: usize =
+        size_of::<u64>() + size_of::<u32>() + size_of::<u16>() + IRONWOOD_OPAQUE_PAYLOAD_BYTES;
+
     let mut reader = Reader::new(bytes);
     let count = reader.count()?;
     if count == 0 {
         return Err(CodecError::InvalidRecord);
+    }
+    if count > reader.remaining() / MIN_ENTRY_BYTES {
+        return Err(CodecError::Truncated);
     }
     let mut entries = Vec::with_capacity(count);
     let mut prev_tx_index: Option<u64> = None;

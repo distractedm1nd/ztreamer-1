@@ -47,8 +47,9 @@ fn validates_pools_and_projects_full_and_nullifier_blocks() {
     assert!(transparent.transparent);
     assert!(!transparent.pq_transparent);
     assert!(!transparent.is_all());
-    let pq = PoolSelection::from_mempool_request(&[proto::PoolType::PqTransparent as i32], true, false)
-        .unwrap();
+    let pq =
+        PoolSelection::from_mempool_request(&[proto::PoolType::PqTransparent as i32], true, false)
+            .unwrap();
     assert!(!pq.transparent);
     assert!(pq.pq_transparent);
     assert!(!pq.is_all());

@@ -144,10 +144,9 @@ impl FetchedTransaction {
                     )));
                 }
                 let id = match auth_digest {
-                    Some(auth) => UnminedTxId::Witnessed(WtxId {
-                        id: actual,
-                        auth_digest: AuthDigest(auth),
-                    }),
+                    Some(auth) => {
+                        UnminedTxId::Witnessed(WtxId { id: actual, auth_digest: AuthDigest(auth) })
+                    }
                     None => UnminedTxId::Legacy(actual),
                 };
                 Ok(RawMempoolTx { id, txid: actual, raw })

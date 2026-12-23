@@ -13,8 +13,7 @@ use ztreamer_chain::{
     codec::CompactBlockRecord,
     parser::{CompactParseError, RawBlockParseError, parse_block},
     types::{
-        BlockAtHeightError, IronwoodBlockPayloads, ParsedCompactBlock, RawBlockError,
-        RawIndexBlock,
+        BlockAtHeightError, IronwoodBlockPayloads, ParsedCompactBlock, RawBlockError, RawIndexBlock,
     },
 };
 use ztreamer_index::{
@@ -245,7 +244,8 @@ pub async fn sync_head_once_with_payloads(
     current_head: &[CompactBlockRecord],
     current_payloads: &[IronwoodBlockPayloads],
     config: PipelineConfig,
-) -> Result<(IndexState, Vec<CompactBlockRecord>, Vec<IronwoodBlockPayloads>, bool), HeadSyncError> {
+) -> Result<(IndexState, Vec<CompactBlockRecord>, Vec<IronwoodBlockPayloads>, bool), HeadSyncError>
+{
     let state = index.state()?;
     let old_tip = current_head.last().map(|block| BlockId::new(block.height, block.hash));
     if let Some(old_tip) = old_tip
@@ -302,7 +302,8 @@ async fn replace_suffix(
     current_payloads: &[IronwoodBlockPayloads],
     config: PipelineConfig,
     old_visible_tip: u32,
-) -> Result<(IndexState, Vec<CompactBlockRecord>, Vec<IronwoodBlockPayloads>, bool), HeadSyncError> {
+) -> Result<(IndexState, Vec<CompactBlockRecord>, Vec<IronwoodBlockPayloads>, bool), HeadSyncError>
+{
     let mut state = index.state()?;
     let anchor_height = old_visible_tip.checked_sub(SEAL_DEPTH);
     let anchor_record = anchor_height
@@ -348,9 +349,7 @@ async fn replace_suffix(
             current_record(index, state, current_head, height)?
                 .ok_or(IndexError::Coverage { height })?,
         );
-        if let Some(entries) =
-            current_payloads_at(index, state, current_payloads, height)?
-        {
+        if let Some(entries) = current_payloads_at(index, state, current_payloads, height)? {
             canonical_payloads.push(IronwoodBlockPayloads { height, entries });
         }
     }
@@ -420,7 +419,8 @@ pub async fn recover_deep_reorg_with_payloads(
     current_head: &[CompactBlockRecord],
     _current_payloads: &[IronwoodBlockPayloads],
     config: PipelineConfig,
-) -> Result<(IndexState, Vec<CompactBlockRecord>, Vec<IronwoodBlockPayloads>, bool), HeadSyncError> {
+) -> Result<(IndexState, Vec<CompactBlockRecord>, Vec<IronwoodBlockPayloads>, bool), HeadSyncError>
+{
     let state = index.state()?;
     let old_visible_tip = current_head
         .last()
@@ -462,11 +462,8 @@ pub async fn recover_deep_reorg_with_payloads(
         visible_tip.checked_sub(PERSIST_DEPTH).map_or(matching, |height| height.max(matching));
     let replacement: Vec<_> =
         canonical.iter().filter(|block| block.height <= durable_tip).cloned().collect();
-    let replacement_payloads: Vec<_> = canonical_payloads
-        .iter()
-        .filter(|block| block.height <= durable_tip)
-        .cloned()
-        .collect();
+    let replacement_payloads: Vec<_> =
+        canonical_payloads.iter().filter(|block| block.height <= durable_tip).cloned().collect();
     let span = Span::current();
     span.record("to_height", visible_tip);
     span.record("ancestor_height", matching);
@@ -494,7 +491,8 @@ async fn sync_extension_once(
     source: &mut impl CanonicalBlockSource,
     mut state: IndexState,
     config: PipelineConfig,
-) -> Result<(IndexState, Vec<CompactBlockRecord>, Vec<IronwoodBlockPayloads>, bool), HeadSyncError> {
+) -> Result<(IndexState, Vec<CompactBlockRecord>, Vec<IronwoodBlockPayloads>, bool), HeadSyncError>
+{
     let start = state.next_height().ok_or(IngestError::Overflow)?;
     let previous_hash = state.durable_tip().map_or(GENESIS_PREVIOUS_BLOCK_HASH, |tip| tip.hash);
     let prepared = poll_canonical_head(source, start, previous_hash, &[]).await?.blocks;

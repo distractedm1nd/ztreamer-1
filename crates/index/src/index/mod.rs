@@ -133,9 +133,9 @@ use heed::{Env, EnvOpenOptions, RwTxn};
 use zakura_chain::block;
 
 use crate::trees::TreeExtension;
-use ztreamer_chain::{codec::CompactBlockRecord, types::IronwoodBlockPayloads};
 #[cfg(any(test, feature = "test-utils"))]
 use ztreamer_chain::codec::TreeSizes;
+use ztreamer_chain::{codec::CompactBlockRecord, types::IronwoodBlockPayloads};
 
 mod batch;
 mod checked_range;

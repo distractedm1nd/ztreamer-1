@@ -178,9 +178,8 @@ pub fn validate_and_hash_wtxid(
     if tx_bytes.len() > MAX_TRANSACTION_BYTES {
         return Err(SerializationError::Parse("transaction exceeds maximum size"));
     }
-    let header_bytes = tx_bytes
-        .get(..4)
-        .ok_or(SerializationError::Parse("unexpected end of block input"))?;
+    let header_bytes =
+        tx_bytes.get(..4).ok_or(SerializationError::Parse("unexpected end of block input"))?;
     let header = u32::from_le_bytes(header_bytes.try_into().expect("4 bytes"));
     let version = header & 0x7fff_ffff;
     let overwintered = header >> 31 != 0;

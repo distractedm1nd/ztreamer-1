@@ -1712,7 +1712,9 @@ async fn encoded_range_frames_bounds_per_poll_buffering_on_dense_blocks() {
 async fn ironwood_opaque_payloads_opt_in_durable_volatile_and_unary_omission() {
     use ztreamer_chain::{
         test_utils::parsed,
-        types::{CompactShieldedAction, CompactTransaction, IronwoodBlockPayloads, IronwoodTxPayloads},
+        types::{
+            CompactShieldedAction, CompactTransaction, IronwoodBlockPayloads, IronwoodTxPayloads,
+        },
     };
 
     let ctx = EphemeralService::empty().await;
@@ -1787,31 +1789,22 @@ async fn ironwood_opaque_payloads_opt_in_durable_volatile_and_unary_omission() {
 
     // Disabled server returns UNIMPLEMENTED for GetBlockRange requesting IRONWOOD_OPAQUE_PAYLOADS.
     let mut req = range(0, 3);
-    req.pool_types = vec![
-        proto::PoolType::Ironwood as i32,
-        proto::PoolType::IronwoodOpaquePayloads as i32,
-    ];
+    req.pool_types =
+        vec![proto::PoolType::Ironwood as i32, proto::PoolType::IronwoodOpaquePayloads as i32];
     let err = match disabled.range(req.clone(), false).await {
         Ok(_) => panic!("expected UNIMPLEMENTED"),
         Err(err) => err,
     };
     assert_eq!(err.code(), tonic::Code::Unimplemented);
     assert_eq!(
-        disabled
-            .encoded_range_frames(Request::new(req.clone()), false)
-            .await
-            .unwrap_err()
-            .code(),
+        disabled.encoded_range_frames(Request::new(req.clone()), false).await.unwrap_err().code(),
         tonic::Code::Unimplemented
     );
     // GetBlockRangeNullifiers ignores IRONWOOD_OPAQUE_PAYLOADS even when disabled.
     assert!(disabled.range(req.clone(), true).await.is_ok());
 
     // Unary GetBlock does NOT include ironwoodOpaquePayloads even when enabled.
-    let unary = enabled
-        .block(proto::BlockId { height: 1, hash: Vec::new() }, false)
-        .await
-        .unwrap();
+    let unary = enabled.block(proto::BlockId { height: 1, hash: Vec::new() }, false).await.unwrap();
     assert!(unary.vtx[0].ironwood_opaque_payloads.is_empty());
 
     // Legacy GetBlockRange (without IRONWOOD_OPAQUE_PAYLOADS) stays on the pre-framed fast path.
@@ -1856,9 +1849,8 @@ async fn installed_sealed_range_disables_ironwood_payload_support() {
 
     let ctx = EphemeralService::empty().await;
     let enabled = ctx.service.clone().with_ironwood_payload_support(true);
-    let records: Vec<_> = (0..ztreamer_chain::codec::RANGE_SIZE)
-        .map(|height| record(height, Vec::new()))
-        .collect();
+    let records: Vec<_> =
+        (0..ztreamer_chain::codec::RANGE_SIZE).map(|height| record(height, Vec::new())).collect();
     let blob = encode_range(&records).unwrap();
     let meta = RangeMeta {
         entry: ManifestEntry::from_records_and_blob(&records, &blob),
@@ -1874,10 +1866,8 @@ async fn installed_sealed_range_disables_ironwood_payload_support() {
     // Even with the CLI flag enabled, missing durable payload coverage forces capability false.
     assert!(!enabled.lightd_info().ironwood_opaque_payload_support);
     let mut req = range(0, 10);
-    req.pool_types = vec![
-        proto::PoolType::Ironwood as i32,
-        proto::PoolType::IronwoodOpaquePayloads as i32,
-    ];
+    req.pool_types =
+        vec![proto::PoolType::Ironwood as i32, proto::PoolType::IronwoodOpaquePayloads as i32];
     let err = match enabled.range(req, false).await {
         Ok(_) => panic!("expected UNIMPLEMENTED"),
         Err(err) => err,
@@ -1920,10 +1910,8 @@ async fn missing_variant_2_payload_row_fails_range_stream() {
     ctx.follower.publish_head_with_payloads(state, Vec::new(), Vec::new()).unwrap();
 
     let mut req = range(0, 0);
-    req.pool_types = vec![
-        proto::PoolType::Ironwood as i32,
-        proto::PoolType::IronwoodOpaquePayloads as i32,
-    ];
+    req.pool_types =
+        vec![proto::PoolType::Ironwood as i32, proto::PoolType::IronwoodOpaquePayloads as i32];
     let mut stream = enabled.range(req, false).await.unwrap();
     let err = stream.next().await.unwrap().unwrap_err();
     assert_eq!(err.code(), tonic::Code::Internal);

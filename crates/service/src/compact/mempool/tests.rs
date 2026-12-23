@@ -704,16 +704,17 @@ async fn send_forwards_v7_ironwood_opaque_tx_raw_and_mempool_tx_gates_flag() {
     let tx_bytes = hex::decode(&tx_hex).unwrap();
 
     let reply_txid = expected_txid.clone();
-    let mock = MockNode::start(move |_, call| match call.body["method"].as_str().unwrap_or_default() {
-        "getblockchaininfo" => {
-            Reply::Result(serde_json::to_value(GetBlockchainInfoResponse::default()).unwrap())
-        }
-        "getblockhash" => Reply::Result(json!(Network::Mainnet.genesis_hash().to_string())),
-        "getaddressbalance" => Reply::Result(json!({"balance": 0, "received": 0})),
-        "sendrawtransaction" => Reply::Result(json!(reply_txid)),
-        _ => Reply::Result(json!([])),
-    })
-    .await;
+    let mock =
+        MockNode::start(move |_, call| match call.body["method"].as_str().unwrap_or_default() {
+            "getblockchaininfo" => {
+                Reply::Result(serde_json::to_value(GetBlockchainInfoResponse::default()).unwrap())
+            }
+            "getblockhash" => Reply::Result(json!(Network::Mainnet.genesis_hash().to_string())),
+            "getaddressbalance" => Reply::Result(json!({"balance": 0, "received": 0})),
+            "sendrawtransaction" => Reply::Result(json!(reply_txid)),
+            _ => Reply::Result(json!([])),
+        })
+        .await;
     let node = ZakuraClient::new(RpcClient::new(mock.config()).unwrap());
     let backend = RemoteBackend::connect(node, Network::Mainnet).await.unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -736,8 +737,11 @@ async fn send_forwards_v7_ironwood_opaque_tx_raw_and_mempool_tx_gates_flag() {
     let response = disabled.send_transaction(raw(tx_bytes)).await.unwrap();
     assert_eq!(response.error_code, 0);
     assert_eq!(response.error_message, expected_txid);
-    let sent: Vec<_> =
-        mock.seen().into_iter().filter(|seen| seen.body["method"] == "sendrawtransaction").collect();
+    let sent: Vec<_> = mock
+        .seen()
+        .into_iter()
+        .filter(|seen| seen.body["method"] == "sendrawtransaction")
+        .collect();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].body["params"][0].as_str().unwrap(), tx_hex);
 }

@@ -127,13 +127,9 @@ pub(crate) fn v7_coinbase_height(tx_bytes: &[u8]) -> Result<u32, TransactionPars
     reader.skip(8)?; // branch_id + expiry
     let _ = read_and_hash_deltas(&mut reader)?;
     let effects = read_bundle_entries(&mut reader)?;
-    let entry = effects
-        .iter()
-        .find(|entry| entry.bundle_type == BUNDLE_TYPE_COINBASE)
-        .ok_or(TransactionParseError::InvalidV7Bundle {
-            offset: 0,
-            reason: "v7 coinbase bundle missing",
-        })?;
+    let entry = effects.iter().find(|entry| entry.bundle_type == BUNDLE_TYPE_COINBASE).ok_or(
+        TransactionParseError::InvalidV7Bundle { offset: 0, reason: "v7 coinbase bundle missing" },
+    )?;
     let mut sub = Reader::with_base(entry.payload, entry.payload_offset);
     sub.u32()
 }
@@ -307,8 +303,7 @@ fn hash_v7(
     let mut auth_personal = [0u8; 16];
     auth_personal[..12].copy_from_slice(ZCASH_V7_AUTH_PERSONALIZATION_PREFIX);
     auth_personal[12..].copy_from_slice(&branch_id);
-    let auth_digest =
-        blake2b_single(&auth_personal, auth_state.finalize().as_bytes());
+    let auth_digest = blake2b_single(&auth_personal, auth_state.finalize().as_bytes());
 
     Ok((txid, auth_digest))
 }

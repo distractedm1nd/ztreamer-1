@@ -21,8 +21,8 @@ use crate::{
     Digest,
     epk_shift::shifted_ephemeral_key,
     types::{
-        CompactSaplingOutput, CompactShieldedAction, CompactTransaction, IronwoodTxPayloads,
-        IRONWOOD_OPAQUE_PAYLOAD_BYTES, v7_compact_fee,
+        CompactSaplingOutput, CompactShieldedAction, CompactTransaction,
+        IRONWOOD_OPAQUE_PAYLOAD_BYTES, IronwoodTxPayloads, v7_compact_fee,
     },
 };
 
@@ -434,10 +434,9 @@ fn parse_v7_ironwood_delivery_effects(
         .ok_or(TransactionParseError::LengthLimit { offset })?;
     let raw_bytes = sub.take(total_bytes)?.to_vec();
     sub.finish()?;
-    let action_count = u32::try_from(actions.len())
-        .map_err(|_| TransactionParseError::LengthLimit { offset })?;
-    let payload_len =
-        u16::try_from(IRONWOOD_OPAQUE_PAYLOAD_BYTES).expect("1600 fits in u16");
+    let action_count =
+        u32::try_from(actions.len()).map_err(|_| TransactionParseError::LengthLimit { offset })?;
+    let payload_len = u16::try_from(IRONWOOD_OPAQUE_PAYLOAD_BYTES).expect("1600 fits in u16");
     Ok((actions, IronwoodTxPayloads { tx_index, action_count, payload_len, raw_bytes }))
 }
 

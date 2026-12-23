@@ -83,9 +83,9 @@ impl CompactService {
             let raw = match full {
                 Some(full) => {
                     use zakura_chain::serialization::ZcashSerialize as _;
-                    full.view()
-                        .zcash_serialize_to_vec()
-                        .map_err(|error| Status::internal(format!("block serialization failed: {error}")))?
+                    full.view().zcash_serialize_to_vec().map_err(|error| {
+                        Status::internal(format!("block serialization failed: {error}"))
+                    })?
                 }
                 None => raw_block_for(self.backend.as_ref(), &block).await?,
             };

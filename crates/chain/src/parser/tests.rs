@@ -704,7 +704,10 @@ fn single_pass_raw_and_zakura_parsers_match_reference_across_versions() {
         );
 
         let direct = parse_zakura_block(&decoded, height).unwrap();
-        assert!(!direct.ironwood_payloads_complete, "{name}: zakura parse must not claim payload completeness");
+        assert!(
+            !direct.ironwood_payloads_complete,
+            "{name}: zakura parse must not claim payload completeness"
+        );
         assert_eq!(
             ParsedCompactBlock { ironwood_payloads_complete: true, ..direct },
             expected_parsed,
@@ -757,7 +760,11 @@ fn all_zakura_vector_blocks_match_reference_parsers() {
         assert_eq!(single_pass.transaction_count, decoded.transactions.len());
 
         let direct = parse_zakura_block(&decoded, height.0).unwrap();
-        assert!(!direct.ironwood_payloads_complete, "height {}: zakura parse must not claim payload completeness", height.0);
+        assert!(
+            !direct.ironwood_payloads_complete,
+            "height {}: zakura parse must not claim payload completeness",
+            height.0
+        );
         assert_eq!(
             ParsedCompactBlock { ironwood_payloads_complete: true, ..direct },
             expected_parsed,
@@ -1426,10 +1433,7 @@ fn v7_ironwood_delivery_parses_payloads_and_enforces_bounds() {
     assert_eq!(payloads.tx_index, 3);
     assert_eq!(payloads.action_count, 2);
     assert_eq!(payloads.payload_len, fixed as u16);
-    assert_eq!(
-        payloads.try_to_vec_of_bytes().unwrap(),
-        vec![vec![0xaa; fixed], vec![0xbb; fixed]]
-    );
+    assert_eq!(payloads.try_to_vec_of_bytes().unwrap(), vec![vec![0xaa; fixed], vec![0xbb; fixed]]);
     let encoded = crate::codec::encode_ironwood_payloads(std::slice::from_ref(&payloads)).unwrap();
     assert_eq!(crate::codec::decode_ironwood_payloads(&encoded).unwrap(), vec![payloads]);
     assert!(validate_and_hash_transaction(&tx).is_ok());
@@ -1605,11 +1609,13 @@ fn v7_ironwood_delivery_txid_matches_official_vector_structure() {
         let tx_bytes = decode_hex(&hex_str);
 
         let txid_marker = "txid: \"";
-        let txid_start = concat_end + src[concat_end..].find(txid_marker).unwrap() + txid_marker.len();
+        let txid_start =
+            concat_end + src[concat_end..].find(txid_marker).unwrap() + txid_marker.len();
         let expected_txid = &src[txid_start..txid_start + 64];
 
         let auth_marker = "auth_digest: \"";
-        let auth_start = txid_start + src[txid_start..].find(auth_marker).unwrap() + auth_marker.len();
+        let auth_start =
+            txid_start + src[txid_start..].find(auth_marker).unwrap() + auth_marker.len();
         let expected_auth = &src[auth_start..auth_start + 64];
 
         let (actual_txid, actual_auth) = validate_and_hash_wtxid(&tx_bytes).unwrap();

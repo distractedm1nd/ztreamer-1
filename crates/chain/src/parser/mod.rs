@@ -20,8 +20,8 @@ use crate::{
 };
 
 use self::reader::Reader;
-pub use self::txid::{RawBlockHeader, validate_and_hash_transaction, validate_and_hash_wtxid};
 pub(crate) use self::txid::parse_raw_index_block;
+pub use self::txid::{RawBlockHeader, validate_and_hash_transaction, validate_and_hash_wtxid};
 
 const MAX_TRANSACTION_BYTES: usize = 2_000_000;
 const MAX_VECTOR_ITEMS: usize = u16::MAX as usize;
@@ -674,18 +674,14 @@ pub fn parse_raw_block_transparent(
             None
         } else {
             let tx_slice = &bytes[start..end];
-            Some(txid::txid_from_slice(tx_slice).map_err(|source| {
-                BlockAtHeightError::Decode {
-                    height: 0,
-                    source: RawBlockError::Deserialize(source),
-                }
+            Some(txid::txid_from_slice(tx_slice).map_err(|source| BlockAtHeightError::Decode {
+                height: 0,
+                source: RawBlockError::Deserialize(source),
             })?)
         };
         out.push(crate::types::ParsedTransparentTx { index: index as u64, txid, io });
     }
-    reader
-        .finish()
-        .map_err(|source| CompactParseError::Framing { height: 0, source })?;
+    reader.finish().map_err(|source| CompactParseError::Framing { height: 0, source })?;
     Ok(out)
 }
 

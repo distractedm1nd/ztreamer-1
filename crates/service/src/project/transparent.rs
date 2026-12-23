@@ -38,8 +38,10 @@ pub(crate) fn add_transparent_txs_from_raw(
     if overlay.is_empty() {
         return Ok(());
     }
-    let parsed = ztreamer_chain::parser::parse_raw_block_transparent(raw_block)
-        .map_err(|error| Status::internal(format!("raw transparent block parse failed: {error}")))?;
+    let parsed =
+        ztreamer_chain::parser::parse_raw_block_transparent(raw_block).map_err(|error| {
+            Status::internal(format!("raw transparent block parse failed: {error}"))
+        })?;
     let existing = std::mem::take(&mut block.vtx);
     let mut merged = Vec::with_capacity(existing.len());
     let mut existing = existing.into_iter().peekable();

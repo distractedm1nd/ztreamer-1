@@ -922,3 +922,11 @@ fn range_decoder_random_offset_corruption_never_panics_or_returns_wrong_record()
         }
     }
 }
+
+#[test]
+fn decode_ironwood_payloads_rejects_oversized_count_without_oom() {
+    for bytes in [&[0xff, 0xff, 0xff, 0xff][..], &1u32.to_be_bytes()[..], &100u32.to_be_bytes()[..]]
+    {
+        assert_eq!(decode_ironwood_payloads(bytes), Err(CodecError::Truncated));
+    }
+}

@@ -1309,10 +1309,7 @@ fn read_encoded_blocks_borrows_exact_headers_and_payloads_across_boundaries() {
 
 #[test]
 fn ironwood_payloads_store_only_v2_blocks_and_unwind_on_reorg() {
-    use ztreamer_chain::{
-        test_utils::parsed,
-        types::{IronwoodTxPayloads},
-    };
+    use ztreamer_chain::{test_utils::parsed, types::IronwoodTxPayloads};
 
     let dir = tempfile::tempdir().unwrap();
     let index = open_index(dir.path());
@@ -1357,18 +1354,20 @@ fn ironwood_payloads_store_only_v2_blocks_and_unwind_on_reorg() {
     drop(txn);
 
     // Reorg back to height 5 removes block 7's payload row while preserving block 4's row.
-    let replacement: Vec<_> = (6..=8).map(|h| {
-        let mut r = record(h, Vec::new());
-        r.hash.0[31] ^= 0xaa;
-        r.previous_hash = if h == 6 {
-            record(5, Vec::new()).hash
-        } else {
-            let mut p = record(h - 1, Vec::new()).hash;
-            p.0[31] ^= 0xaa;
-            p
-        };
-        r
-    }).collect();
+    let replacement: Vec<_> = (6..=8)
+        .map(|h| {
+            let mut r = record(h, Vec::new());
+            r.hash.0[31] ^= 0xaa;
+            r.previous_hash = if h == 6 {
+                record(5, Vec::new()).hash
+            } else {
+                let mut p = record(h - 1, Vec::new()).hash;
+                p.0[31] ^= 0xaa;
+                p
+            };
+            r
+        })
+        .collect();
     index
         .replace_mutable_suffix_with_payloads(
             state.generation(),

@@ -256,7 +256,8 @@ impl CompactService {
             lightwallet_protocol_version: "v0.7.0-pq.1".to_owned(),
             pq_transparent_support: self.backend.supports_pq_transparent(),
             pq_compact_support: self.pq_compact_support,
-            ironwood_opaque_payload_support: self.effective_ironwood_payload_support(&self.snapshot()),
+            ironwood_opaque_payload_support: self
+                .effective_ironwood_payload_support(&self.snapshot()),
             ..Default::default()
         }
     }
