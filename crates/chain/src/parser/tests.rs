@@ -1345,10 +1345,26 @@ fn build_v7_ironwood_delivery_tx(
     trailing: &[u8],
     as_coinbase: bool,
 ) -> Vec<u8> {
+    build_v7_ironwood_delivery_tx_with_branch(
+        0x3d9f_4c21,
+        n_actions,
+        payload_bytes,
+        trailing,
+        as_coinbase,
+    )
+}
+
+fn build_v7_ironwood_delivery_tx_with_branch(
+    branch_id: u32,
+    n_actions: usize,
+    payload_bytes: &[u8],
+    trailing: &[u8],
+    as_coinbase: bool,
+) -> Vec<u8> {
     let mut tx = Vec::new();
     tx.extend_from_slice(&V7_HEADER_LE);
     tx.extend_from_slice(&V7_GROUP_ID.to_le_bytes());
-    tx.extend_from_slice(&0x3d9f_4c21u32.to_le_bytes()); // prototype NU9 branch ID
+    tx.extend_from_slice(&branch_id.to_le_bytes());
     tx.extend_from_slice(&0u32.to_le_bytes()); // expiry
 
     // mValuePoolDeltas: (4, 2) = 100
@@ -1371,7 +1387,7 @@ fn build_v7_ironwood_delivery_tx(
         iw_eff.extend_from_slice(&[i as u8 + 4; 580]); // encCiphertext
         iw_eff.extend_from_slice(&[0u8; 80]); // outCiphertext
     }
-    iw_eff.push(0x03); // flags
+    iw_eff.push(if as_coinbase { 0x02 } else { 0x03 }); // flags (no spends in coinbase)
     iw_eff.extend_from_slice(payload_bytes);
     iw_eff.extend_from_slice(trailing);
 
@@ -1480,6 +1496,19 @@ fn v7_ironwood_delivery_parses_payloads_and_enforces_bounds() {
     assert_eq!(cb_compact.ironwood_actions.len(), 1);
     assert_eq!(cb_payloads.unwrap().action_count, 1);
     assert!(validate_and_hash_transaction(&coinbase_tx).is_ok());
+
+    // Variant-2 coinbase under a non-NU9 branch ID routes through raw v7 decoding/hashing.
+    let non_nu9_cb =
+        build_v7_ironwood_delivery_tx_with_branch(0x4dec_4df0, 1, &vec![0xaa; fixed], &[], true);
+    let (cb_height, cb_txid) = txid::decode_coinbase_from_slice(&non_nu9_cb).unwrap();
+    assert_eq!(cb_height, block::Height(1));
+    let (expected_txid, auth_digest) = validate_and_hash_wtxid(&non_nu9_cb).unwrap();
+    assert_eq!(cb_txid, expected_txid);
+    assert!(auth_digest.is_some());
+    let (non_nu9_compact, non_nu9_payloads) =
+        parse_transaction_with_payloads(&non_nu9_cb, expected_txid, 0).unwrap();
+    assert_eq!(non_nu9_compact.ironwood_bundle_variant, 2);
+    assert_eq!(non_nu9_payloads.unwrap().action_count, 1);
 
     // Raw transparent parser handles v7 transactions carrying (4, 2) Ironwood payloads.
     let transparent_io = parse_transaction_transparent(&tx).unwrap();

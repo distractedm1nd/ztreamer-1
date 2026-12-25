@@ -745,3 +745,155 @@ async fn send_forwards_v7_ironwood_opaque_tx_raw_and_mempool_tx_gates_flag() {
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].body["params"][0].as_str().unwrap(), tx_hex);
 }
+
+#[tokio::test]
+async fn mempool_tx_and_stream_serve_v7_ironwood_opaque_payloads() {
+    fn push_cs(out: &mut Vec<u8>, value: usize) {
+        if value < 0xfd {
+            out.push(value as u8);
+        } else if value <= 0xffff {
+            out.push(0xfd);
+            out.extend_from_slice(&(value as u16).to_le_bytes());
+        } else {
+            out.push(0xfe);
+            out.extend_from_slice(&(value as u32).to_le_bytes());
+        }
+    }
+
+    let fixed = ztreamer_chain::types::IRONWOOD_OPAQUE_PAYLOAD_BYTES;
+    let payload = vec![0xab; fixed];
+    let mut tx_bytes = Vec::new();
+    tx_bytes.extend_from_slice(&(7u32 | (1 << 31)).to_le_bytes());
+    tx_bytes.extend_from_slice(&0x8787_a320u32.to_le_bytes());
+    tx_bytes.extend_from_slice(&0x3d9f_4c21u32.to_le_bytes());
+    tx_bytes.extend_from_slice(&0u32.to_le_bytes()); // expiry
+
+    // mValuePoolDeltas: (4, 2) = 100
+    push_cs(&mut tx_bytes, 1);
+    push_cs(&mut tx_bytes, 4);
+    push_cs(&mut tx_bytes, 2);
+    tx_bytes.extend_from_slice(&100i64.to_le_bytes());
+
+    let mut iw_eff = Vec::new();
+    push_cs(&mut iw_eff, 1);
+    iw_eff.extend_from_slice(&[0u8; 32]); // cv
+    iw_eff.extend_from_slice(&[1u8; 32]); // nf
+    iw_eff.extend_from_slice(&[0u8; 32]); // rk
+    let mut cmx = [0u8; 32];
+    cmx[0] = 2;
+    iw_eff.extend_from_slice(&cmx);
+    iw_eff.extend_from_slice(&[3u8; 32]); // epk
+    iw_eff.extend_from_slice(&[4u8; 580]); // encCiphertext
+    iw_eff.extend_from_slice(&[0u8; 80]); // outCiphertext
+    iw_eff.push(0x03); // flags
+    iw_eff.extend_from_slice(&payload);
+
+    push_cs(&mut tx_bytes, 1);
+    push_cs(&mut tx_bytes, 4);
+    push_cs(&mut tx_bytes, 2);
+    push_cs(&mut tx_bytes, iw_eff.len());
+    tx_bytes.extend_from_slice(&iw_eff);
+
+    let mut iw_auth = Vec::new();
+    iw_auth.extend_from_slice(&[0u8; 32]); // anchor
+    push_cs(&mut iw_auth, 0); // proof
+    iw_auth.push(1);
+    iw_auth.push(0);
+    iw_auth.extend_from_slice(&[0u8; 64]); // spendAuthSig
+    iw_auth.push(1);
+    iw_auth.push(0);
+    iw_auth.extend_from_slice(&[0u8; 64]); // bindingSig
+
+    push_cs(&mut tx_bytes, 1);
+    push_cs(&mut tx_bytes, 4);
+    push_cs(&mut tx_bytes, 2);
+    push_cs(&mut tx_bytes, iw_auth.len());
+    tx_bytes.extend_from_slice(&iw_auth);
+
+    let txid = ztreamer_chain::parser::validate_and_hash_transaction(&tx_bytes).unwrap();
+    let txid_display = txid.to_string();
+    let tx_hex = hex::encode(&tx_bytes);
+    let mock =
+        MockNode::start(move |_, call| match call.body["method"].as_str().unwrap_or_default() {
+            "getblockchaininfo" => {
+                Reply::Result(serde_json::to_value(GetBlockchainInfoResponse::default()).unwrap())
+            }
+            "getblockhash" => Reply::Result(json!(Network::Mainnet.genesis_hash().to_string())),
+            "getaddressbalance" => Reply::Result(json!({"balance": 0, "received": 0})),
+            "getrawmempool" => Reply::Result(json!([txid_display])),
+            "getrawtransaction" => Reply::Result(json!({ "hex": tx_hex })),
+            _ => Reply::Result(json!([])),
+        })
+        .await;
+    let node = ZakuraClient::new(RpcClient::new(mock.config()).unwrap());
+    let backend = RemoteBackend::connect(node, Network::Mainnet).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let index =
+        Arc::new(Index::open(dir.path(), 10 << 20, "Mainnet", block::Hash([9; 32])).unwrap());
+    let state = index.state().unwrap();
+    let (snapshots, receiver) = watch::channel(ServingSnapshot::from(state));
+    snapshots.send_modify(|snapshot| snapshot.tip_fresh = true);
+    let enabled = CompactService::with_backend(index, receiver, "main", backend)
+        .with_ironwood_payload_support(true);
+
+    // Combined [IRONWOOD, IRONWOOD_OPAQUE_PAYLOADS].
+    let combined: Vec<_> = enabled
+        .mempool_tx(proto::GetMempoolTxRequest {
+            pool_types: vec![
+                proto::PoolType::Ironwood as i32,
+                proto::PoolType::IronwoodOpaquePayloads as i32,
+            ],
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+        .await;
+    assert_eq!(combined.len(), 1);
+    assert_eq!(combined[0].txid, txid.0);
+    assert_eq!(combined[0].ironwood_bundle_variant, 2);
+    assert_eq!(combined[0].ironwood_actions.len(), 1);
+    assert_eq!(combined[0].ironwood_opaque_payloads, vec![payload.clone()]);
+
+    // Payload-only [IRONWOOD_OPAQUE_PAYLOADS].
+    let payload_only: Vec<_> = enabled
+        .mempool_tx(proto::GetMempoolTxRequest {
+            pool_types: vec![proto::PoolType::IronwoodOpaquePayloads as i32],
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+        .await;
+    assert_eq!(payload_only.len(), 1);
+    assert_eq!(payload_only[0].ironwood_bundle_variant, 2);
+    assert!(payload_only[0].ironwood_actions.is_empty());
+    assert_eq!(payload_only[0].ironwood_opaque_payloads, vec![payload]);
+
+    // exclude_txid_suffixes applies before pool filtering and opaque-payload projection.
+    let mut suffix = txid.0[28..32].to_vec();
+    suffix.reverse();
+    let excluded: Vec<_> = enabled
+        .mempool_tx(proto::GetMempoolTxRequest {
+            exclude_txid_suffixes: vec![txid.0[28..32].to_vec()],
+            pool_types: vec![proto::PoolType::IronwoodOpaquePayloads as i32],
+        })
+        .await
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+        .await;
+    assert!(excluded.is_empty(), "suffix {suffix:?} should have excluded raw txid");
+
+    // GetMempoolStream returns unmined raw bytes with height == 0, then ends when the tip moves.
+    let mut stream = enabled.mempool_stream().await.unwrap();
+    let first = stream.next().await.unwrap().unwrap();
+    assert_eq!(first.height, 0);
+    assert_eq!(first.data, tx_bytes);
+    snapshots.send_modify(|snapshot| {
+        snapshot.visible_tip = Some(BlockId::new(1, block::Hash([1; 32])));
+    });
+    assert!(stream.next().await.is_none());
+}

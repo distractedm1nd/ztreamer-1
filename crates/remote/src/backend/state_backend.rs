@@ -309,15 +309,7 @@ impl StateBackend for RemoteBackend {
                 (id, fetched)
             })
             .buffer_unordered(MEMPOOL_FETCHES)
-            .filter_map(|(id, fetched)| {
-                future::ready(match fetched {
-                    Err(BackendError::Unavailable(error)) => {
-                        tracing::debug!(txid = %id, %error, "skipped a mempool transaction");
-                        None
-                    }
-                    fetched => fetched.transpose(),
-                })
-            })
+            .filter_map(|(_id, fetched)| future::ready(fetched.transpose()))
             .try_collect()
             .await
     }

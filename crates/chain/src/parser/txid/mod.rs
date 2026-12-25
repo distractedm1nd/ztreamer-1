@@ -209,6 +209,11 @@ pub(crate) fn txid_from_slice(tx_bytes: &[u8]) -> Result<transaction::Hash, Seri
 pub(crate) fn decode_coinbase_from_slice(
     tx_bytes: &[u8],
 ) -> Result<(block::Height, transaction::Hash), RawBlockError> {
+    if super::v7::has_v7_ironwood_delivery(tx_bytes) {
+        let (txid, _) = v7::hash_v7_slice(tx_bytes).map_err(parse_to_raw_error)?;
+        let height = v7::v7_coinbase_height(tx_bytes).map_err(parse_to_raw_error)?;
+        return Ok((block::Height(height), txid));
+    }
     if has_nu9_branch_id(tx_bytes) {
         let header = u32::from_le_bytes(tx_bytes[..4].try_into().expect("4 bytes"));
         if (header & 0x7fff_ffff) == 7 {

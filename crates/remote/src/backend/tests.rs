@@ -552,6 +552,51 @@ async fn mempool_cache_keeps_only_the_listed_ids() {
 }
 
 #[tokio::test]
+async fn mempool_raw_transactions_skips_gone_and_fails_closed_on_unavailable() {
+    let pending = block_1().transactions[0].clone();
+    let pending_id = pending.hash();
+    let gone = transaction::Hash([0xaa; 32]);
+    let failing = transaction::Hash([0xbb; 32]);
+    let mined = block_1().transactions[0].clone();
+    let mined_id = transaction::Hash([0xcc; 32]);
+    let mined_block_hash = block_1().hash();
+    let include_failing = Arc::new(AtomicBool::new(false));
+    let fail_flag = include_failing.clone();
+    let mock = mainnet(1, move |method, params| {
+        let id = params[0].as_str().unwrap_or_default();
+        match method {
+            "getrawmempool" if fail_flag.load(Ordering::SeqCst) => {
+                Reply::Result(json!([pending_id, gone, mined_id, failing].map(|h| h.to_string())))
+            }
+            "getrawmempool" => {
+                Reply::Result(json!([pending_id, gone, mined_id].map(|h| h.to_string())))
+            }
+            _ if id == pending_id.to_string() => {
+                Reply::Result(transaction_object(&pending, None, None))
+            }
+            _ if id == mined_id.to_string() => Reply::Result(transaction_object(
+                &mined,
+                Some(block::Height(2)),
+                Some(mined_block_hash),
+            )),
+            _ if id == failing.to_string() => Reply::Close,
+            _ => Reply::Error { code: RpcCode::INVALID_ADDRESS_OR_KEY, message: "not found" },
+        }
+    })
+    .await;
+    let backend = backend(&mock).await;
+
+    // Transactions that left the mempool (not found or already mined) are skipped cleanly.
+    let ok = backend.mempool_raw_transactions().await.unwrap();
+    assert_eq!(ok.iter().map(|tx| tx.txid).collect::<Vec<_>>(), vec![pending_id]);
+
+    // Transport/node errors fail the snapshot closed instead of silently dropping entries.
+    include_failing.store(true, Ordering::SeqCst);
+    let err = backend.mempool_raw_transactions().await.unwrap_err();
+    assert!(matches!(err, BackendError::Unavailable(_)), "unexpected error: {err:?}");
+}
+
+#[tokio::test]
 async fn submit_passes_on_the_answer_of_the_node() {
     let coinbase = block_1().transactions[0].clone();
     let id = coinbase.hash();

@@ -5,11 +5,12 @@ directory are pinned to the upstream content below, with trailing whitespace
 normalized for the repository hygiene gate:
 
 - Repository: `https://github.com/zcashlabs/lightwallet-protocol`
-- Commit: `8be776d0f048a8db6902cf95fb4a4a4894b1ad21` (tag `v0.7.0-pq.1`)
+- Branch: `feat/ironwood-opaque-payloads`
+- Commit: `dcbc6ea394f4122e98a5a4e1821c2902cad31e0f`
 - Source paths:
   - `walletrpc/compact_formats.proto`
   - `walletrpc/service.proto`
-- Verified on: 2026-12-09
+- Verified on: 2026-12-25
 
 Local deviations:
 
@@ -31,9 +32,9 @@ Verification:
 ```bash
 diff -u \
   <(perl -pe 's/[ \t]+$//' crates/protocol/proto/lightwalletd/compact_formats.proto) \
-  <(curl -fsSL https://raw.githubusercontent.com/zcashlabs/lightwallet-protocol/8be776d0f048a8db6902cf95fb4a4a4894b1ad21/walletrpc/compact_formats.proto | perl -pe 's/[ \t]+$//')
+  <(curl -fsSL https://raw.githubusercontent.com/zcashlabs/lightwallet-protocol/dcbc6ea394f4122e98a5a4e1821c2902cad31e0f/walletrpc/compact_formats.proto | perl -pe 's/[ \t]+$//')
 
 diff -u \
   <(perl -pe 's/[ \t]+$//' crates/protocol/proto/lightwalletd/service.proto) \
-  <(curl -fsSL https://raw.githubusercontent.com/zcashlabs/lightwallet-protocol/8be776d0f048a8db6902cf95fb4a4a4894b1ad21/walletrpc/service.proto | perl -pe 's/[ \t]+$//')
+  <(curl -fsSL https://raw.githubusercontent.com/zcashlabs/lightwallet-protocol/dcbc6ea394f4122e98a5a4e1821c2902cad31e0f/walletrpc/service.proto | perl -pe 's/[ \t]+$//')
 ```

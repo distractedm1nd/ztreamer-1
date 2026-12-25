@@ -231,7 +231,7 @@ pub async fn sync_head_once(
     current_head: &[CompactBlockRecord],
     config: PipelineConfig,
 ) -> Result<(IndexState, Vec<CompactBlockRecord>), HeadSyncError> {
-    sync_head_once_with_payloads(index, source, current_head, &[], config)
+    sync_head_once_with_payloads(index, source, current_head, &[], false, config)
         .await
         .map(|(state, head, _, _)| (state, head))
 }
@@ -243,6 +243,7 @@ pub async fn sync_head_once_with_payloads(
     source: &mut impl CanonicalBlockSource,
     current_head: &[CompactBlockRecord],
     current_payloads: &[IronwoodBlockPayloads],
+    current_complete: bool,
     config: PipelineConfig,
 ) -> Result<(IndexState, Vec<CompactBlockRecord>, Vec<IronwoodBlockPayloads>, bool), HeadSyncError>
 {
@@ -251,9 +252,7 @@ pub async fn sync_head_once_with_payloads(
     if let Some(old_tip) = old_tip
         && source.tip().await? == Some(old_tip)
     {
-        let durable_complete = index.latest()?.ironwood_payloads_through()?
-            == state.durable_tip().map(|tip| tip.height);
-        return Ok((state, current_head.to_vec(), current_payloads.to_vec(), durable_complete));
+        return Ok((state, current_head.to_vec(), current_payloads.to_vec(), current_complete));
     }
     let span = tracing::info_span!(
         "head.reconcile",
@@ -278,6 +277,7 @@ pub async fn sync_head_once_with_payloads(
                     source,
                     current_head,
                     current_payloads,
+                    current_complete,
                     config,
                     old_tip.height,
                 )
@@ -300,6 +300,7 @@ async fn replace_suffix(
     source: &mut impl CanonicalBlockSource,
     current_head: &[CompactBlockRecord],
     current_payloads: &[IronwoodBlockPayloads],
+    current_complete: bool,
     config: PipelineConfig,
     old_visible_tip: u32,
 ) -> Result<(IndexState, Vec<CompactBlockRecord>, Vec<IronwoodBlockPayloads>, bool), HeadSyncError>
@@ -378,6 +379,10 @@ async fn replace_suffix(
         .filter(|block| block.height > ancestor_height && block.height <= durable_tip)
         .cloned()
         .collect();
+    let retained_in_replacement = replacement.iter().any(|block| block.height <= common.height);
+    let new_in_replacement = replacement.iter().any(|block| block.height > common.height);
+    let replacement_complete =
+        (!retained_in_replacement || current_complete) && (!new_in_replacement || new_complete);
     let span = Span::current();
     span.record("to_height", visible_tip);
     span.record("ancestor_height", ancestor_height);
@@ -388,15 +393,20 @@ async fn replace_suffix(
             BlockId::new(ancestor_record.height, ancestor_record.hash),
             replacement,
             &replacement_payloads,
-            new_complete,
+            replacement_complete,
             visible_tip.checked_sub(SEAL_DEPTH),
         )?;
     }
     let durable_tip = state.durable_tip().expect("a reorg replacement retains its ancestor").height;
-    let volatile = canonical.into_iter().filter(|block| block.height > durable_tip).collect();
+    let volatile: Vec<_> =
+        canonical.into_iter().filter(|block| block.height > durable_tip).collect();
     let volatile_payloads =
         canonical_payloads.into_iter().filter(|block| block.height > durable_tip).collect();
-    Ok((state, volatile, volatile_payloads, new_complete))
+    let retained_in_volatile = volatile.iter().any(|block| block.height <= common.height);
+    let new_in_volatile = volatile.iter().any(|block| block.height > common.height);
+    let volatile_complete =
+        (!retained_in_volatile || current_complete) && (!new_in_volatile || new_complete);
+    Ok((state, volatile, volatile_payloads, volatile_complete))
 }
 
 /// Finds the common ancestor and atomically publishes a fully staged deep-reorg generation.

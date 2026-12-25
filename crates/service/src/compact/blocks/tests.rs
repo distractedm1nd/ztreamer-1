@@ -246,7 +246,7 @@ async fn streams_cross_range_descending_and_fetches_transparent_data() {
     assert_eq!(info.sapling_activation_height, 419_200);
     assert_eq!(info.consensus_branch_id, "37a5165b");
     assert_eq!(info.block_height, 3_464_754);
-    assert_eq!(info.lightwallet_protocol_version, "v0.7.0-pq.1");
+    assert_eq!(info.lightwallet_protocol_version, "v0.7.0-pq.1+ironwood-opaque");
     assert!(!info.pq_compact_support);
     assert!(!info.zcashd_build.is_empty());
     assert!(!info.zcashd_subversion.is_empty());
@@ -793,7 +793,10 @@ async fn pq_transparent_pool_type_is_unimplemented_on_range_and_mempool_and_stri
 {
     let ctx = EphemeralService::sealed_through(10).await;
     assert!(!ctx.service.lightd_info().pq_compact_support);
-    assert_eq!(ctx.service.lightd_info().lightwallet_protocol_version, "v0.7.0-pq.1");
+    assert_eq!(
+        ctx.service.lightd_info().lightwallet_protocol_version,
+        "v0.7.0-pq.1+ironwood-opaque"
+    );
 
     // GetBlockRange rejects PQ_TRANSPARENT with Unimplemented, and invalid/unknown values with
     // InvalidArgument (even when combined with PQ_TRANSPARENT).
@@ -1803,9 +1806,11 @@ async fn ironwood_opaque_payloads_opt_in_durable_volatile_and_unary_omission() {
     // GetBlockRangeNullifiers ignores IRONWOOD_OPAQUE_PAYLOADS even when disabled.
     assert!(disabled.range(req.clone(), true).await.is_ok());
 
-    // Unary GetBlock does NOT include ironwoodOpaquePayloads even when enabled.
+    // Unary GetBlock does NOT include ironwoodOpaquePayloads even when enabled,
+    // while reporting ironwoodBundleVariant = 2 when supported.
     let unary = enabled.block(proto::BlockId { height: 1, hash: Vec::new() }, false).await.unwrap();
     assert!(unary.vtx[0].ironwood_opaque_payloads.is_empty());
+    assert_eq!(unary.vtx[0].ironwood_bundle_variant, 2);
 
     // Legacy GetBlockRange (without IRONWOOD_OPAQUE_PAYLOADS) stays on the pre-framed fast path.
     assert!(matches!(
@@ -1827,7 +1832,7 @@ async fn ironwood_opaque_payloads_opt_in_durable_volatile_and_unary_omission() {
     assert_eq!(got.len(), 4);
     assert!(got.iter().all(|block| block.ironwood_opaque_payloads_included));
     assert!(got[0].vtx.is_empty());
-    assert_eq!(got[1].vtx[0].ironwood_opaque_payloads, vec![d0, d1]);
+    assert_eq!(got[1].vtx[0].ironwood_opaque_payloads, vec![d0.clone(), d1.clone()]);
     assert_eq!(got[1].vtx[0].ironwood_bundle_variant, 2);
     assert!(got[2].vtx.is_empty());
     assert_eq!(got[3].vtx[0].ironwood_opaque_payloads, vec![v0, v1]);
@@ -1839,6 +1844,47 @@ async fn ironwood_opaque_payloads_opt_in_durable_volatile_and_unary_omission() {
     while let Some(block) = default_stream.next().await {
         assert!(!block.unwrap().ironwood_opaque_payloads_included);
     }
+
+    // Payload-only GetBlockRange retains Variant 2 with empty ironwoodActions and omits Variant 0.
+    let v0_tx = ztreamer_chain::types::CompactTransaction {
+        index: 2,
+        txid: zakura_chain::transaction::Hash([0x55; 32]),
+        fee: 0,
+        sapling_spends: Vec::new(),
+        sapling_outputs: Vec::new(),
+        orchard_actions: Vec::new(),
+        ironwood_actions: vec![action(0x55)],
+        ironwood_bundle_variant: 0,
+    };
+    let mut payload_only_ctx = EphemeralService::empty().await;
+    let payload_only_svc = payload_only_ctx.service.clone().with_ironwood_payload_support(true);
+    let b0_po = parsed(ztreamer_chain::test_utils::record(0, Vec::new()));
+    let mut b1_po = parsed(ztreamer_chain::test_utils::record(1, vec![iw_tx(1)]));
+    b1_po.ironwood_payloads = vec![p_durable.clone()];
+    let b2_po = parsed(ztreamer_chain::test_utils::record(2, vec![v0_tx]));
+    let mut po_builder =
+        ztreamer_index::ingest::OrderedBuilder::new(payload_only_ctx.state, 1_000_000).unwrap();
+    for b in [b0_po, b1_po, b2_po] {
+        po_builder.push(b).unwrap();
+    }
+    let po_batch = po_builder.build_batch(Some(2), None, 1_000_000).unwrap().unwrap();
+    payload_only_ctx.state = payload_only_ctx.index.write(po_batch).unwrap();
+    payload_only_ctx
+        .follower
+        .publish_head_with_payloads(payload_only_ctx.state, Vec::new(), Vec::new())
+        .unwrap();
+    let mut po_req = range(0, 2);
+    po_req.pool_types = vec![proto::PoolType::IronwoodOpaquePayloads as i32];
+    let po_blocks: Vec<_> =
+        payload_only_svc.range(po_req, false).await.unwrap().map(Result::unwrap).collect().await;
+    assert_eq!(po_blocks.len(), 3);
+    assert!(po_blocks.iter().all(|block| block.ironwood_opaque_payloads_included));
+    assert!(po_blocks[0].vtx.is_empty());
+    assert_eq!(po_blocks[1].vtx.len(), 1);
+    assert_eq!(po_blocks[1].vtx[0].ironwood_bundle_variant, 2);
+    assert!(po_blocks[1].vtx[0].ironwood_actions.is_empty());
+    assert_eq!(po_blocks[1].vtx[0].ironwood_opaque_payloads, vec![d0, d1]);
+    assert!(po_blocks[2].vtx.is_empty());
 }
 
 #[tokio::test]

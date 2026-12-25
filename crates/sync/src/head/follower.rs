@@ -162,6 +162,7 @@ impl HeadFollower {
             source,
             &snapshot.volatile_head,
             &snapshot.volatile_ironwood_payloads,
+            snapshot.volatile_ironwood_payloads_complete,
             config,
         )
         .await;

@@ -156,6 +156,33 @@ fn validates_pools_and_projects_full_and_nullifier_blocks() {
             tonic::Code::InvalidArgument
         );
     }
+
+    // Invalid pool types take precedence over UNIMPLEMENTED for IRONWOOD_OPAQUE_PAYLOADS.
+    for ironwood_opaque_payload_support in [false, true] {
+        for invalid in [0, 99] {
+            assert_eq!(
+                PoolSelection::from_mempool_request(
+                    &[proto::PoolType::IronwoodOpaquePayloads as i32, invalid],
+                    false,
+                    ironwood_opaque_payload_support,
+                )
+                .unwrap_err()
+                .code(),
+                tonic::Code::InvalidArgument
+            );
+            assert_eq!(
+                PoolSelection::from_range_request(
+                    &[proto::PoolType::IronwoodOpaquePayloads as i32, invalid],
+                    false,
+                    false,
+                    ironwood_opaque_payload_support,
+                )
+                .unwrap_err()
+                .code(),
+                tonic::Code::InvalidArgument
+            );
+        }
+    }
 }
 
 #[test]
