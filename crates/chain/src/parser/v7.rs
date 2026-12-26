@@ -19,10 +19,13 @@
 
 use crate::{
     Digest,
+    epk_shift::shifted_ephemeral_key,
     types::{CompactSaplingOutput, CompactShieldedAction, CompactTransaction, v7_compact_fee},
 };
 
-use super::{MAX_TRANSACTION_BYTES, TransactionParseError, reader::Reader};
+use super::{
+    COMPACT_CIPHERTEXT_BYTES, MAX_TRANSACTION_BYTES, TransactionParseError, reader::Reader,
+};
 
 const BUNDLE_TYPE_COINBASE: u32 = 1;
 const BUNDLE_TYPE_SAPLING: u32 = 2;
@@ -78,6 +81,15 @@ pub(crate) fn parse_v7_bundles(
                 require_auth(&auths, entry.bundle, entry.offset)?;
                 compact.ironwood_actions =
                     parse_v7_orchard_effects(entry.payload, entry.offset, entry.payload_offset)?;
+            }
+            (BUNDLE_TYPE_IRONWOOD, 3) => {
+                if effects.len() != 1 || auths.len() != 1 || auths[0].payload.is_empty() {
+                    return Err(TransactionParseError::InvalidV7Bundle {
+                        offset: entry.offset,
+                        reason: "expected standalone recovery with a proof",
+                    });
+                }
+                compact.ironwood_actions = parse_recovery(entry)?;
             }
             (BUNDLE_TYPE_SAPLING | BUNDLE_TYPE_ORCHARD | BUNDLE_TYPE_IRONWOOD, _) => {
                 return Err(TransactionParseError::InvalidV7Bundle {
@@ -256,4 +268,67 @@ fn parse_v7_orchard_effects(
     sub.skip(1)?;
     sub.finish()?;
     Ok(actions)
+}
+
+// The recovery proof pairs each nullifier with a new output, including padding.
+// Unlike ordinary actions there is no value commitment or randomized key.
+fn parse_recovery(
+    entry: &BundleEntry<'_>,
+) -> Result<Vec<CompactShieldedAction>, TransactionParseError> {
+    let mut reader = Reader::with_base(entry.payload, entry.payload_offset);
+    let [count] = reader.array()?;
+    if !matches!(count, 2 | 5) {
+        return Err(TransactionParseError::InvalidV7Bundle {
+            offset: entry.offset,
+            reason: "unsupported recovery pair count",
+        });
+    }
+    reader.skip(32)?;
+    let mut actions = Vec::with_capacity(count.into());
+    for _ in 0..count {
+        let nullifier = reader.array()?;
+        let commitment = reader.array()?;
+        let ephemeral_key = reader.array()?;
+        let ciphertext = reader.array()?;
+        reader.skip(580 - COMPACT_CIPHERTEXT_BYTES + 80 + 1600)?;
+        actions.push(CompactShieldedAction {
+            nullifier,
+            commitment,
+            ephemeral_key_shifted: shifted_ephemeral_key(&ephemeral_key),
+            ephemeral_key,
+            ciphertext,
+        });
+    }
+    reader.finish()?;
+    Ok(actions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::parse_transaction;
+    #[test]
+    fn compact_recovery_preserves_pair_order() {
+        let hash = zakura_chain::transaction::Hash([0; 32]);
+        for (count, wire) in
+            [(2, &include_bytes!("recovery-2.bin")[..]), (5, &include_bytes!("recovery-5.bin")[..])]
+        {
+            let tx = parse_transaction(wire, hash, 1).unwrap();
+            assert_eq!(tx.ironwood_actions.len(), count);
+            assert_eq!(tx.fee, 800);
+            for (i, action) in tx.ironwood_actions.iter().enumerate() {
+                let base = u8::try_from(i * 10).unwrap();
+                assert_eq!(action.nullifier, [base + 1; 32]);
+                assert_eq!(action.commitment, [base + 2; 32]);
+                assert_eq!(action.ephemeral_key, [base + 3; 32]);
+                assert_eq!(action.ephemeral_key_shifted, shifted_ephemeral_key(&[base + 3; 32]));
+                assert_eq!(action.ciphertext, [base + 4; COMPACT_CIPHERTEXT_BYTES]);
+            }
+            for index in [18, 39, 43, wire.len() - 5] {
+                let mut changed = wire.to_vec();
+                changed[index] ^= 3;
+                assert!(parse_transaction(&changed, hash, 1).is_err());
+            }
+        }
+    }
 }
