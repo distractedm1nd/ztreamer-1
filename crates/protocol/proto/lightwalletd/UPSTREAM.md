@@ -6,11 +6,11 @@ normalized for the repository hygiene gate:
 
 - Repository: `https://github.com/zcashlabs/lightwallet-protocol`
 - Branch: `feat/ironwood-opaque-payloads`
-- Commit: `dcbc6ea394f4122e98a5a4e1821c2902cad31e0f`
+- Commit: `408d9daf995af0ae7a5a1b28e768c1f5b17d7e8e`
 - Source paths:
   - `walletrpc/compact_formats.proto`
   - `walletrpc/service.proto`
-- Verified on: 2026-12-25
+- Verified on: 2026-12-26
 
 Local deviations:
 
@@ -32,9 +32,9 @@ Verification:
 ```bash
 diff -u \
   <(perl -pe 's/[ \t]+$//' crates/protocol/proto/lightwalletd/compact_formats.proto) \
-  <(curl -fsSL https://raw.githubusercontent.com/zcashlabs/lightwallet-protocol/dcbc6ea394f4122e98a5a4e1821c2902cad31e0f/walletrpc/compact_formats.proto | perl -pe 's/[ \t]+$//')
+  <(curl -fsSL https://raw.githubusercontent.com/zcashlabs/lightwallet-protocol/408d9daf995af0ae7a5a1b28e768c1f5b17d7e8e/walletrpc/compact_formats.proto | perl -pe 's/[ \t]+$//')
 
 diff -u \
   <(perl -pe 's/[ \t]+$//' crates/protocol/proto/lightwalletd/service.proto) \
-  <(curl -fsSL https://raw.githubusercontent.com/zcashlabs/lightwallet-protocol/dcbc6ea394f4122e98a5a4e1821c2902cad31e0f/walletrpc/service.proto | perl -pe 's/[ \t]+$//')
+  <(curl -fsSL https://raw.githubusercontent.com/zcashlabs/lightwallet-protocol/408d9daf995af0ae7a5a1b28e768c1f5b17d7e8e/walletrpc/service.proto | perl -pe 's/[ \t]+$//')
 ```
