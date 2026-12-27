@@ -612,6 +612,7 @@ fn v7_pq_overlay_and_mempool_keep_outpoint_indices_and_pool_separation() {
             ),
             pq_inputs: Vec::new(),
             pq_outputs: vec![pq_out(10_000, 0x11)],
+            ..V7Fields::default()
         }),
     };
 
