@@ -75,8 +75,10 @@ impl EncodedBlockBatcher {
     }
 
     /// Returns whether at least one complete frame is queued and ready to yield.
+    // `VecDeque::is_empty` is not `const` on Rust 1.99 (used by the Dockerfile).
+    #[allow(clippy::missing_const_for_fn)]
     #[must_use]
-    pub const fn has_ready_frame(&self) -> bool {
+    pub fn has_ready_frame(&self) -> bool {
         !self.frames.is_empty()
     }
 
