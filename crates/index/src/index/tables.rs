@@ -1,4 +1,4 @@
-//! The index's seven LMDB tables, and the block lookup that spans them.
+//! The index's nine LMDB tables, and the block lookup that spans them.
 //!
 //! Each table has a newtype that knows its key and value types. The newtypes do not enforce the
 //! rules between the tables. [`IndexWriter`](super::writer::IndexWriter) does that. The docs of
@@ -7,7 +7,7 @@
 use std::{convert::Infallible, marker::PhantomData};
 
 use heed::{
-    Database, Env, RoIter, RoTxn, RwTxn,
+    Database, Env, RoIter, RoRange, RoTxn, RwTxn,
     byteorder::BigEndian,
     types::{Bytes, U32},
 };
@@ -25,13 +25,14 @@ use ztreamer_chain::codec::{
 
 type HeightDb = Database<U32<BigEndian>, Bytes>;
 type HeightIter<'txn> = RoIter<'txn, U32<BigEndian>, Bytes>;
+type HeightRange<'txn> = RoRange<'txn, U32<BigEndian>, Bytes>;
 
 /// Returns the first height of the range that holds `height`.
 pub(crate) const fn range_start(height: u32) -> u32 {
     height - height % RANGE_SIZE
 }
 
-/// Handles to the seven databases of one LMDB environment.
+/// Handles to the nine databases of one LMDB environment.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Tables {
     pub(crate) metadata: Metadata,
@@ -41,13 +42,15 @@ pub(crate) struct Tables {
     pub(crate) range_meta: RangeMetaTable,
     pub(crate) tree_nodes: TreeNodes,
     pub(crate) tree_lows: TreeLows,
+    pub(crate) recovery_checkpoints: RecoveryCheckpoints,
+    pub(crate) recovery_sections: RecoverySections,
 }
 
 impl Tables {
     /// The number of named databases.
-    pub(crate) const COUNT: u32 = 7;
+    pub(crate) const COUNT: u32 = 9;
 
-    /// Opens the seven named databases, and creates the ones that do not exist. An index from
+    /// Opens the nine named databases, and creates the ones that do not exist. An index from
     /// before the tree tables gets them empty.
     pub(crate) fn open(env: &Env, txn: &mut RwTxn<'_>) -> Result<Self, IndexError> {
         Ok(Self {
@@ -58,7 +61,26 @@ impl Tables {
             range_meta: RangeMetaTable::new(env.create_database(txn, Some("range_meta"))?),
             tree_nodes: TreeNodes::new(env.create_database(txn, Some("tree_nodes"))?),
             tree_lows: TreeLows::new(env.create_database(txn, Some("tree_lows"))?),
+            recovery_checkpoints: RecoveryCheckpoints::new(
+                env.create_database(txn, Some("recovery_checkpoints"))?,
+            ),
+            recovery_sections: RecoverySections::new(
+                env.create_database(txn, Some("recovery_sections"))?,
+            ),
         })
+    }
+
+    /// Deletes recovery checkpoints and completed sections strictly above `ancestor`.
+    pub(crate) fn rewind_recovery(
+        &self,
+        txn: &mut RwTxn<'_>,
+        ancestor: u32,
+    ) -> Result<(), IndexError> {
+        if let Some(start) = ancestor.checked_add(1) {
+            self.recovery_checkpoints.delete_from(txn, start)?;
+            self.recovery_sections.delete_from(txn, start)?;
+        }
+        Ok(())
     }
 
     /// Reads the block at `height` from the table that holds it under `state`.
@@ -151,7 +173,64 @@ impl<M> HeightTable<M> {
     pub(crate) fn delete(&self, txn: &mut RwTxn<'_>, height: u32) -> Result<bool, IndexError> {
         Ok(self.0.delete(txn, &height)?)
     }
+
+    pub(crate) fn last<'txn>(
+        &self,
+        txn: &'txn RoTxn<'_>,
+    ) -> Result<Option<(u32, &'txn [u8])>, IndexError> {
+        Ok(self.0.last(txn)?)
+    }
+
+    pub(crate) fn get_at_or_below<'txn>(
+        &self,
+        txn: &'txn RoTxn<'_>,
+        height: u32,
+    ) -> Result<Option<(u32, &'txn [u8])>, IndexError> {
+        Ok(self.0.get_lower_than_or_equal_to(txn, &height)?)
+    }
+
+    pub(crate) fn range_through<'txn>(
+        &self,
+        txn: &'txn RoTxn<'_>,
+        height: u32,
+    ) -> Result<HeightRange<'txn>, IndexError> {
+        Ok(self.0.range(txn, &(..=height))?)
+    }
+
+    pub(crate) fn delete_from(&self, txn: &mut RwTxn<'_>, start: u32) -> Result<(), IndexError> {
+        let _ = self.0.delete_range(txn, &(start..))?;
+        Ok(())
+    }
+
+    pub(crate) fn clear(&self, txn: &mut RwTxn<'_>) -> Result<(), IndexError> {
+        Ok(self.0.clear(txn)?)
+    }
 }
+
+/// The marker of [`RecoveryCheckpoints`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum RecoveryCheckpoint {}
+
+/// Sparse recovery frontier checkpoints over canonical compact blocks.
+///
+/// - Key: block height, `u32` big-endian. Stored at every checkpoint stride boundary and at the
+///   latest indexed recovery height.
+/// - Value: encoded checkpoint containing the block hash and all three pool frontiers.
+///
+/// Checkpoints cover heights from 0 through the last checkpoint height, at most the durable tip.
+pub(crate) type RecoveryCheckpoints = HeightTable<RecoveryCheckpoint>;
+
+/// The marker of [`RecoverySections`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum RecoverySection {}
+
+/// Completed production-level recovery section roots, stored once per completed section.
+///
+/// - Key: block height where one or more sections completed, `u32` big-endian.
+/// - Value: encoded list of `(pool, root)` entries completed in that block.
+///
+/// Rows exist only at or below the last recovery checkpoint height.
+pub(crate) type RecoverySections = HeightTable<RecoverySection>;
 
 /// The marker of [`SealedRanges`].
 #[derive(Clone, Copy, Debug)]

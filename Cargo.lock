@@ -4548,6 +4548,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "zakura-recovery-primitives"
+version = "8.0.0-alpha.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4ee55f23bf898d16cc04f5496571fcccd85d66682a6a97a663f48ec8aefbfad"
+dependencies = [
+ "blake2s_simd",
+ "thiserror",
+]
+
+[[package]]
 name = "zakura-reddsa"
 version = "8.0.0-alpha.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5178,6 +5188,7 @@ dependencies = [
  "thiserror",
  "tonic",
  "zakura-chain",
+ "zakura-recovery-primitives",
  "zakura-sapling-crypto",
  "ztreamer-chain",
  "ztreamer-index",
