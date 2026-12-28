@@ -13,7 +13,7 @@ use zakura_chain::{
     block, ironwood, orchard,
     parameters::Network,
     sapling,
-    serialization::ZcashSerialize as _,
+    serialization::{ZcashDeserialize as _, ZcashSerialize as _},
     subtree::{NoteCommitmentSubtreeData, NoteCommitmentSubtreeIndex},
     transaction::{self, Transaction, UnminedTx},
 };
@@ -144,6 +144,24 @@ pub trait StateBackend: Send + Sync + 'static {
         &self,
         transaction: Transaction,
     ) -> Result<Submission, BackendError>;
+
+    /// Submits raw consensus-serialized transaction bytes from a wallet.
+    ///
+    /// The default implementation deserializes `bytes` locally and delegates to
+    /// [`Self::submit_transaction`], returning [`Submission::Rejected`] with
+    /// [`RPC_DESERIALIZATION_ERROR`](crate::RPC_DESERIALIZATION_ERROR) if deserialization fails.
+    /// Remote backends should override this method to forward the raw bytes directly to
+    /// `sendrawtransaction` so transaction formats understood only by the connected node still
+    /// succeed.
+    async fn submit_raw_transaction(&self, bytes: &[u8]) -> Result<Submission, BackendError> {
+        match Transaction::zcash_deserialize(bytes) {
+            Ok(transaction) => self.submit_transaction(transaction).await,
+            Err(error) => Ok(Submission::Rejected(crate::Rejection::new(
+                crate::RPC_DESERIALIZATION_ERROR,
+                error.to_string(),
+            ))),
+        }
+    }
 
     /// The fee per logical action that the node recommends for a transaction to be mined in the
     /// next block. Fails with [`BackendError::Unimplemented`] on a node that has no fee

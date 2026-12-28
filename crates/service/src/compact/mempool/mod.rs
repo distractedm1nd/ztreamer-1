@@ -9,8 +9,6 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::Status;
 use tracing::Instrument as _;
-use zakura_chain::{serialization::ZcashDeserialize as _, transaction::Transaction};
-use zakura_rpc::server::error::LegacyCode;
 use ztreamer_backend::{Rejection, Submission};
 use ztreamer_protocol::proto;
 
@@ -28,10 +26,13 @@ pub(crate) const MAX_RAW_TRANSACTION_BYTES: usize = 2_000_000;
 impl CompactService {
     /// Submits a raw transaction to the node, as `lightwalletd` does.
     ///
-    /// Empty data and data over [`MAX_RAW_TRANSACTION_BYTES`] fail with `INVALID_ARGUMENT`. A
-    /// node that refuses the transaction gives a `SendResponse` with its code and message. Bytes
-    /// that are not a transaction give the answer of Zakura's `sendrawtransaction` for them:
-    /// code -22 and the parse error. An accepted transaction gives code 0 and its txid.
+    /// Empty data and data over [`MAX_RAW_TRANSACTION_BYTES`] fail with `INVALID_ARGUMENT` before
+    /// acquiring a [`WorkClass::SendTransaction`] slot. Accepted requests acquire a slot and
+    /// forward the raw bytes to [`ztreamer_backend::StateBackend::submit_raw_transaction`]: an accepted transaction
+    /// returns code 0 and its txid, a remote node rejection returns the node's
+    /// `sendrawtransaction` code and message, and the default embedded deserialization error
+    /// returns [`RPC_DESERIALIZATION_ERROR`](ztreamer_backend::RPC_DESERIALIZATION_ERROR) and the
+    /// parse error.
     pub(crate) async fn send_transaction(
         &self,
         request: proto::RawTransaction,
@@ -45,16 +46,8 @@ impl CompactService {
                 request.data.len()
             )));
         }
-        // Zakura answers `sendrawtransaction` for bytes that do not parse with this code and
-        // the parse error, and `lightwalletd` passes that on.
-        let submission = match Transaction::zcash_deserialize(request.data.as_slice()) {
-            Ok(transaction) => self.backend.submit_transaction(transaction).await?,
-            Err(error) => Submission::Rejected(Rejection::new(
-                LegacyCode::Deserialization.into(),
-                error.to_string(),
-            )),
-        };
-        Ok(send_response(submission))
+        let _permit = self.work_limit(WorkClass::SendTransaction).admit().await?;
+        Ok(send_response(self.backend.submit_raw_transaction(&request.data).await?))
     }
 
     pub(crate) async fn mempool_stream(&self) -> Result<RpcStream<proto::RawTransaction>, Status> {
