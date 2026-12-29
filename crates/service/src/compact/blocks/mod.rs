@@ -127,7 +127,7 @@ impl CompactService {
             nullifiers,
             self.pq_compact_support,
         )?;
-        let (start, end) = range_heights(request.get_ref(), nullifiers)?;
+        let (start, end) = range_heights(request.get_ref())?;
         if self.range_needs_full_blocks(pools, start, end) {
             return Ok(EncodedRangeFrames::Fallback(request));
         }
@@ -136,7 +136,7 @@ impl CompactService {
         } else {
             pools.upgrade_pre_ironwood(self.range_has_ironwood(start, end))
         };
-        let admitted = self.admit_range(request.get_ref(), nullifiers).await?;
+        let admitted = self.admit_range(request.get_ref()).await?;
         let stream =
             RangeFrameCursor::into_stream(Arc::clone(&self.index), admitted, pools, nullifiers);
         Ok(EncodedRangeFrames::Frames(Response::new(stream)))
@@ -153,7 +153,7 @@ impl CompactService {
             nullifiers,
             self.pq_compact_support,
         )?;
-        let (start, end) = range_heights(&request, nullifiers)?;
+        let (start, end) = range_heights(&request)?;
         if self.range_needs_full_blocks(pools, start, end) {
             return Ok(Box::pin(
                 self.range(request, nullifiers).await?.map(|block| block.map(Into::into)),
@@ -166,7 +166,7 @@ impl CompactService {
         };
         if !nullifiers && pools.is_all() {
             return self
-                .range_as(request, nullifiers, |record: EncodedBlockRecord| Ok(record.block))
+                .range_as(request, |record: EncodedBlockRecord| Ok(record.block))
                 .await
                 .map(|(stream, _)| stream);
         }
@@ -184,9 +184,9 @@ impl CompactService {
             nullifiers,
             self.pq_compact_support,
         )?;
-        let (start, end) = range_heights(&request, nullifiers)?;
+        let (start, end) = range_heights(&request)?;
         let (blocks, permit) = self
-            .range_as(request, nullifiers, move |record: ProtobufBlockRecord| {
+            .range_as(request, move |record: ProtobufBlockRecord| {
                 Ok(project_block(record.0, pools, nullifiers))
             })
             .await?;
@@ -250,12 +250,8 @@ impl CompactService {
 
     /// Validates range endpoints, readiness, and tip freshness, then acquires a shared
     /// [`WorkClass::Ranges`] admission permit.
-    async fn admit_range(
-        &self,
-        request: &proto::BlockRange,
-        nullifiers: bool,
-    ) -> Result<AdmittedRange, Status> {
-        let (start, end) = range_heights(request, nullifiers)?;
+    async fn admit_range(&self, request: &proto::BlockRange) -> Result<AdmittedRange, Status> {
+        let (start, end) = range_heights(request)?;
         let snapshot = self.snapshot();
         ensure_ready(&snapshot)?;
         let visible_tip =
@@ -285,8 +281,7 @@ impl CompactService {
         pools: PoolSelection,
         nullifiers: bool,
     ) -> Result<RpcStream<EncodedCompactBlock>, Status> {
-        let AdmittedRange { start, end, snapshot, permit } =
-            self.admit_range(&request, nullifiers).await?;
+        let AdmittedRange { start, end, snapshot, permit } = self.admit_range(&request).await?;
         let index = Arc::clone(&self.index);
         let mut cursor = RangeCursor::new(start, end, snapshot.durable_tip.map(|tip| tip.height));
         // Bound active streams so large ranges do not all compete for throughput.
@@ -371,11 +366,9 @@ impl CompactService {
     async fn range_as<T: StoredBlock + Send + 'static, B: Send + 'static>(
         &self,
         request: proto::BlockRange,
-        nullifiers: bool,
         project: impl Fn(T) -> Result<B, Status> + Send + 'static,
     ) -> Result<(RpcStream<B>, WorkPermit), Status> {
-        let AdmittedRange { start, end, snapshot, permit } =
-            self.admit_range(&request, nullifiers).await?;
+        let AdmittedRange { start, end, snapshot, permit } = self.admit_range(&request).await?;
         let stream_permit = permit.clone();
         let index = Arc::clone(&self.index);
         let mut cursor = RangeCursor::new(start, end, snapshot.durable_tip.map(|tip| tip.height));

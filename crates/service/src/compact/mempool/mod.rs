@@ -23,10 +23,6 @@ use crate::project::{PoolSelection, compact_mempool_tx_slices};
 /// service refuses it before it parses it, as `lightwalletd` does since GHSA-6ppp-r2gc-9q6v.
 pub(crate) const MAX_RAW_TRANSACTION_BYTES: usize = 2_000_000;
 
-/// Maximum number of `exclude_txid_suffixes` entries accepted by `GetMempoolTx`, matching
-/// `lightwalletd` (GHSA-4hp3-3494-3f2m).
-pub(crate) const MAX_EXCLUDE_TXID_SUFFIXES: usize = 20_000;
-
 impl CompactService {
     /// Submits a raw transaction to the node, as `lightwalletd` does.
     ///
@@ -46,7 +42,7 @@ impl CompactService {
         }
         if request.data.len() > MAX_RAW_TRANSACTION_BYTES {
             return Err(Status::invalid_argument(format!(
-                "SendTransaction: transaction is too large: {} bytes (limit {MAX_RAW_TRANSACTION_BYTES})",
+                "transaction is too large: {} bytes (limit {MAX_RAW_TRANSACTION_BYTES})",
                 request.data.len()
             )));
         }
@@ -131,19 +127,6 @@ impl CompactService {
         &self,
         request: proto::GetMempoolTxRequest,
     ) -> Result<RpcStream<proto::CompactTx>, Status> {
-        if request.exclude_txid_suffixes.len() > MAX_EXCLUDE_TXID_SUFFIXES {
-            return Err(Status::invalid_argument(format!(
-                "GetMempoolTx: too many exclude txid suffixes: {} (limit {MAX_EXCLUDE_TXID_SUFFIXES})",
-                request.exclude_txid_suffixes.len()
-            )));
-        }
-        for (index, suffix) in request.exclude_txid_suffixes.iter().enumerate() {
-            if suffix.len() > 32 {
-                return Err(Status::invalid_argument(format!(
-                    "exclude txid {index} is larger than 32 bytes"
-                )));
-            }
-        }
         let pools =
             PoolSelection::from_mempool_request(&request.pool_types, self.pq_compact_support)?;
         let permit = self.work_limit(WorkClass::Mempool).admit().await?;

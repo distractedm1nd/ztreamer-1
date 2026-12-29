@@ -91,7 +91,7 @@ impl PoolSelection {
         if nullifiers {
             Self::from_nullifiers_request(pool_types)
         } else {
-            Self::from_pools_request(pool_types, pq_compact_support, "GetBlockRange")
+            Self::from_mempool_request(pool_types, pq_compact_support)
         }
     }
 
@@ -99,14 +99,6 @@ impl PoolSelection {
     pub(crate) fn from_mempool_request(
         pool_types: &[i32],
         pq_compact_support: bool,
-    ) -> Result<Self, Status> {
-        Self::from_pools_request(pool_types, pq_compact_support, "GetMempoolTx")
-    }
-
-    fn from_pools_request(
-        pool_types: &[i32],
-        pq_compact_support: bool,
-        method: &str,
     ) -> Result<Self, Status> {
         if pool_types.is_empty() {
             return Ok(Self::ALL_SHIELDED);
@@ -120,20 +112,15 @@ impl PoolSelection {
                 Ok(proto::PoolType::Ironwood) => selection.ironwood = true,
                 Ok(proto::PoolType::Transparent) => selection.transparent = true,
                 Ok(proto::PoolType::PqTransparent) => selection.pq_transparent = true,
-                Ok(proto::PoolType::Invalid) => {
-                    return Err(Status::invalid_argument("invalid pool type requested"));
-                }
-                Err(_) => {
-                    return Err(Status::invalid_argument(format!(
-                        "unknown pool type {pool_type} requested"
-                    )));
+                Ok(proto::PoolType::Invalid) | Err(_) => {
+                    return Err(Status::invalid_argument(format!("invalid pool type {pool_type}")));
                 }
             }
         }
         if selection.pq_transparent && !pq_compact_support {
-            return Err(Status::unimplemented(format!(
-                "{method}: post-quantum transparent pool is not supported by this server"
-            )));
+            return Err(Status::unimplemented(
+                "PoolType.PQ_TRANSPARENT is not supported by this server (pqCompactSupport is false)",
+            ));
         }
         Ok(selection)
     }
@@ -158,13 +145,8 @@ impl PoolSelection {
                     any_shielded = true;
                 }
                 Ok(proto::PoolType::Transparent | proto::PoolType::PqTransparent) => {}
-                Ok(proto::PoolType::Invalid) => {
-                    return Err(Status::invalid_argument("invalid pool type requested"));
-                }
-                Err(_) => {
-                    return Err(Status::invalid_argument(format!(
-                        "unknown pool type {pool_type} requested"
-                    )));
+                Ok(proto::PoolType::Invalid) | Err(_) => {
+                    return Err(Status::invalid_argument(format!("invalid pool type {pool_type}")));
                 }
             }
         }

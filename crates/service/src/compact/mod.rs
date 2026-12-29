@@ -26,7 +26,6 @@ mod recovery;
 mod tree;
 pub(crate) mod work_limit;
 
-pub(crate) use self::address::MAX_ADDRESSES_PER_REQUEST;
 pub use cache::{CacheConfig, DEFAULT_TREE_STATE_CACHE_ENTRIES, DEFAULT_TX_CACHE_BYTES};
 pub use work_limit::{
     DEFAULT_MAX_CONCURRENT_ADDRESS, DEFAULT_MAX_CONCURRENT_MEMPOOL,
@@ -273,11 +272,11 @@ impl CompactService {
         NetworkUpgrade::Nu8.activation_height(&self.backend.network()).map(|height| height.0)
     }
 
-    /// Answers `Ping`. Fails with `FAILED_PRECONDITION` unless ping is enabled.
+    /// Answers `Ping`. Fails with `UNIMPLEMENTED` unless ping is enabled.
     pub fn ping(&self) -> Result<proto::PingResponse, Status> {
         if !self.ping_enabled {
-            return Err(Status::failed_precondition(
-                "Ping not enabled, start ztreamerd with --ping-very-insecure",
+            return Err(Status::unimplemented(
+                "Ping is disabled; start ztreamerd with --ping-very-insecure to enable it",
             ));
         }
         Ok(proto::PingResponse { entry: 1, exit: 0 })
@@ -298,20 +297,11 @@ impl CompactService {
         &self,
         request: proto::TxFilter,
     ) -> Result<proto::RawTransaction, Status> {
-        if request.hash.is_empty() {
-            if request.block.as_ref().is_some_and(|block| !block.hash.is_empty()) {
-                return Err(Status::invalid_argument(
-                    "GetTransaction: specify a txid, not a blockhash+num",
-                ));
-            }
-            return Err(Status::invalid_argument("GetTransaction: specify a txid"));
-        }
-        let hash_len = request.hash.len();
-        let hash = request.hash.try_into().map(transaction::Hash).map_err(|_| {
-            Status::invalid_argument(format!(
-                "GetTransaction: transaction ID has invalid length: {hash_len}"
-            ))
-        })?;
+        let hash = request
+            .hash
+            .try_into()
+            .map(transaction::Hash)
+            .map_err(|_| Status::invalid_argument("transaction hash must be 32 bytes"))?;
         if let Some(transaction) = self.mined_transaction(hash).await? {
             return Ok(transaction);
         }
@@ -407,9 +397,10 @@ mod tests {
     async fn ping_answers_only_when_enabled() {
         let ctx = EphemeralService::empty().await;
 
-        let status = ctx.service.clone().with_ping_enabled(false).ping().unwrap_err();
-        assert_eq!(status.code(), tonic::Code::FailedPrecondition);
-        assert_eq!(status.message(), "Ping not enabled, start ztreamerd with --ping-very-insecure");
+        assert_eq!(
+            ctx.service.clone().with_ping_enabled(false).ping().unwrap_err().code(),
+            tonic::Code::Unimplemented
+        );
         assert_eq!(
             ctx.service.with_ping_enabled(true).ping().unwrap(),
             proto::PingResponse { entry: 1, exit: 0 }

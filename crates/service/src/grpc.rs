@@ -10,7 +10,10 @@ use ztreamer_protocol::{
     wire::compact_tx_streamer_server::CompactTxStreamer,
 };
 
-use crate::{CompactService, compact::MAX_ADDRESSES_PER_REQUEST};
+use crate::CompactService;
+
+// Bound per-request stream messages and the deduplication set.
+const MAX_BALANCE_STREAM_ADDRESSES: usize = 10_000;
 
 #[tonic::async_trait]
 impl CompactTxStreamer for CompactService {
@@ -149,9 +152,9 @@ impl CompactTxStreamer for CompactService {
         let mut total_messages = 0usize;
         let mut seen = HashSet::new();
         while let Some(address) = request.next().await {
-            if total_messages >= MAX_ADDRESSES_PER_REQUEST {
+            if total_messages >= MAX_BALANCE_STREAM_ADDRESSES {
                 return Err(Status::resource_exhausted(format!(
-                    "GetTaddressBalanceStream: too many addresses (limit {MAX_ADDRESSES_PER_REQUEST})"
+                    "too many addresses (limit {MAX_BALANCE_STREAM_ADDRESSES})"
                 )));
             }
             total_messages += 1;

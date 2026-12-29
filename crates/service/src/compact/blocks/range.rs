@@ -132,22 +132,16 @@ pub(crate) fn range_chunk_end(
 }
 
 /// Parses and validates the start and end heights of a `BlockRange` request.
-pub(crate) fn range_heights(
-    request: &proto::BlockRange,
-    nullifiers: bool,
-) -> Result<(u32, u32), Status> {
-    let method = if nullifiers { "GetBlockRangeNullifiers" } else { "GetBlockRange" };
-    let (Some(start), Some(end)) = (request.start.as_ref(), request.end.as_ref()) else {
-        return Err(Status::invalid_argument(format!(
-            "{method}: must specify start and end heights"
-        )));
-    };
-    let endpoint = |endpoint: &proto::BlockId| {
+pub(crate) fn range_heights(request: &proto::BlockRange) -> Result<(u32, u32), Status> {
+    let endpoint = |name, endpoint: &Option<proto::BlockId>| {
+        let endpoint = endpoint
+            .as_ref()
+            .ok_or_else(|| Status::invalid_argument(format!("range.{name} is required")))?;
         if !endpoint.hash.is_empty() {
             return Err(Status::invalid_argument("range endpoints must be heights"));
         }
         u32::try_from(endpoint.height)
             .map_err(|_| Status::invalid_argument("range height exceeds u32"))
     };
-    Ok((endpoint(start)?, endpoint(end)?))
+    Ok((endpoint("start", &request.start)?, endpoint("end", &request.end)?))
 }

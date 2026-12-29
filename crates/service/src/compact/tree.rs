@@ -189,13 +189,8 @@ impl CompactService {
                     .map_err(|_| Status::invalid_argument("subtree entry limit exceeds u16"))?,
             )),
         };
-        let protocol =
-            proto::ShieldedProtocol::try_from(request.shielded_protocol).map_err(|_| {
-                Status::invalid_argument(format!(
-                    "GetSubtreeRoots: unrecognized shielded protocol: {}",
-                    request.shielded_protocol
-                ))
-            })?;
+        let protocol = proto::ShieldedProtocol::try_from(request.shielded_protocol)
+            .map_err(|_| Status::invalid_argument("invalid shielded protocol"))?;
 
         let cache = &self.subtree_roots[protocol as usize];
         let snapshot = self.snapshot();
