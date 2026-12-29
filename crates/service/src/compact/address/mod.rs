@@ -12,7 +12,7 @@ use ztreamer_protocol::proto;
 
 use super::{CompactService, RpcStream};
 
-const MAX_UTXO_ADDRESSES: usize = 1_000;
+pub(crate) const MAX_ADDRESSES_PER_REQUEST: usize = 10_000;
 
 impl CompactService {
     pub(crate) async fn taddress_transactions(
@@ -20,32 +20,46 @@ impl CompactService {
         request: proto::TransparentAddressBlockFilter,
     ) -> Result<RpcStream<proto::RawTransaction>, Status> {
         let address = self.parse_address_syntax(&request.address)?;
-        let range =
-            request.range.ok_or_else(|| Status::invalid_argument("block range is required"))?;
-        let endpoint = |endpoint: Option<proto::BlockId>| -> Result<Option<u32>, Status> {
-            endpoint
-                .map(|block| {
-                    u32::try_from(block.height)
-                        .map_err(|_| Status::invalid_argument("block height exceeds u32"))
-                })
-                .transpose()
-        };
-        let raw_start = endpoint(range.start)?;
-        let raw_end = endpoint(range.end)?;
+        let range = request.range.ok_or_else(|| {
+            Status::invalid_argument("GetTaddressTransactions: must specify block range")
+        })?;
+        let start_block = range.start.ok_or_else(|| {
+            Status::invalid_argument("GetTaddressTransactions: must specify a start block height")
+        })?;
+        if address.is_pq()
+            && (!start_block.hash.is_empty()
+                || range.end.as_ref().is_some_and(|block| !block.hash.is_empty()))
+        {
+            return Err(Status::invalid_argument(
+                "GetTaddressTransactions: PQ history requires heights, not hashes",
+            ));
+        }
+        let raw_start = u32::try_from(start_block.height)
+            .map_err(|_| Status::invalid_argument("block height exceeds u32"))?;
+        let raw_end = range
+            .end
+            .map(|block| {
+                u32::try_from(block.height)
+                    .map_err(|_| Status::invalid_argument("block height exceeds u32"))
+            })
+            .transpose()?
+            .unwrap_or(0);
+        if raw_end != 0 && raw_start > raw_end {
+            return Err(Status::invalid_argument(format!(
+                "GetTaddressTransactions: start height {raw_start} exceeds end height {raw_end}"
+            )));
+        }
         if address.is_pq() && !self.backend.supports_pq_transparent() {
             return Err(Status::unimplemented(
                 "post-quantum transparent addresses are not supported by this backend",
             ));
         }
         let tip = self.zakura_tip().await?;
-        let mut start = raw_start.map_or(0, |height| height.min(tip));
-        let mut end = raw_end.map_or(tip, |height| height.min(tip));
-        if end == 0 {
-            end = tip;
+        let end = if raw_end == 0 { tip } else { raw_end.min(tip) };
+        if raw_start > end {
+            return Ok(Box::pin(tokio_stream::iter(std::iter::empty())));
         }
-        if start > end {
-            std::mem::swap(&mut start, &mut end);
-        }
+        let start = raw_start;
         let transactions = self
             .backend
             .address_transaction_ids(address, block::Height(start)..=block::Height(end))
@@ -89,6 +103,11 @@ impl CompactService {
         &self,
         addresses: Vec<String>,
     ) -> Result<proto::Balance, Status> {
+        if addresses.len() > MAX_ADDRESSES_PER_REQUEST {
+            return Err(Status::resource_exhausted(format!(
+                "GetTaddressBalance: too many addresses (limit {MAX_ADDRESSES_PER_REQUEST})"
+            )));
+        }
         self.taddress_balance_parsed(self.parse_addresses(addresses)?).await
     }
 
@@ -108,10 +127,9 @@ impl CompactService {
         &self,
         request: proto::GetAddressUtxosArg,
     ) -> Result<Vec<proto::GetAddressUtxosReply>, Status> {
-        if request.addresses.len() > MAX_UTXO_ADDRESSES {
-            return Err(Status::invalid_argument(format!(
-                "too many addresses: {} exceeds {MAX_UTXO_ADDRESSES}",
-                request.addresses.len()
+        if request.addresses.len() > MAX_ADDRESSES_PER_REQUEST {
+            return Err(Status::resource_exhausted(format!(
+                "GetAddressUtxos: too many addresses (limit {MAX_ADDRESSES_PER_REQUEST})"
             )));
         }
         let addresses = self.parse_addresses(request.addresses)?;

@@ -32,10 +32,9 @@ pub(crate) async fn node_block(
     height: u32,
     permit: &WorkPermit,
 ) -> Result<(CompactBlockRecord, BlockHandle), Status> {
-    let block = backend
-        .block_at_height(block::Height(height))
-        .await?
-        .ok_or_else(|| Status::out_of_range(format!("block {height} is above the chain tip")))?;
+    let block = backend.block_at_height(block::Height(height)).await?.ok_or_else(|| {
+        Status::out_of_range(format!("GetBlock: block {height} is newer than the latest block"))
+    })?;
     let end_tree_sizes = tree_sizes(&backend.tree_state(block.hash()).await?)?;
     let block_for_parse = block.clone();
     let record = permit
