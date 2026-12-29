@@ -359,7 +359,7 @@ impl WorkClass {
 /// clones of a service. `None` sets no limit for a class. Start from [`Self::default`] and
 /// override individual classes with the `with_*` builders.
 ///
-/// Currently [`Self::ranges`], [`Self::mempool`], [`Self::unary_block`],
+/// Currently [`Self::ranges`], [`Self::mempool`], [`Self::address`], [`Self::unary_block`],
 /// [`Self::send_transaction`], and [`Self::recovery`] are enforced by `CompactService`; the
 /// remaining classes are defined here for follow-up changes that wire them into their handlers and
 /// CLI flags.
