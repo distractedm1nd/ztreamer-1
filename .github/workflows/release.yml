@@ -159,6 +159,7 @@ jobs:
           set -euo pipefail
           cd dist
           cosign sign-blob --yes \
+            --use-signing-config=false \
             --new-bundle-format=false \
             --output-signature SHA256SUMS.sig \
             --output-certificate SHA256SUMS.pem \
